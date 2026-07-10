@@ -1,7 +1,10 @@
-# 
-/vscode
-/build
-#
+#   C++ 
+vscode/
+build/
+#   Python
+.venv/
+__pycache__/
+#   Text-files
 *docx
 *txt
 #
