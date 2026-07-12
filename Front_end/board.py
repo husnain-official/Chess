@@ -24,7 +24,6 @@ def main():
     engine = Engine() # Create a instance of Engine
     _input = Input()  # Create a instance of Input
     # Variables used: 
-    prev_m_loc = [-1,-1] 
     while(running):
         # I.    Event Handeling (Input)
         mx, my = pygame.mouse.get_pos()         # Get mouse input 
@@ -50,7 +49,7 @@ def main():
         game_state = engine.game_state
 
         # III.  Rendering (Output)
-        draw_game_state(screen,game_state)
+        draw_game_state(screen,game_state,_input.suggestions)
     
         pygame.display.flip() 
 
@@ -79,28 +78,47 @@ def draw_pieces(screen,game_state):
             piece = game_state[row][col]
             if piece != "..":
                 screen.blit(images[piece],pygame.Rect(col*square_size,row*square_size,square_size,square_size))
-            
-def draw_game_state(screen,game_state):
+
+def draw_suggestions(screen,suggestions: list[tuple[int,int]]):
+    if not suggestions:
+        return
+    # Create a surface the size of one square with alpha capability
+    highlight_surface = pygame.Surface((square_size, square_size), pygame.SRCALPHA)
+    # Define the color: (Red, Green, Blue, Alpha)
+    # Alpha ranges from 0 (invisible) to 255 (completely solid)
+    highlight_color = (0, 200, 0, 100)  
+    highlight_surface.fill(highlight_color)
+    for y,x in suggestions:
+        # Draw the transparent surface onto the main screen
+        screen.blit(highlight_surface, (x*square_size,y*square_size ))
+
+def draw_game_state(screen,game_state,suggestion: list[tuple[int,int]]):
     draw_board(screen)
-    # Highlight possible moves/suggestion etc 
+    draw_suggestions(screen,suggestion)
     draw_pieces(screen,game_state)
 
 class Input:
-    def __init__(self):
+    def __init__(self): 
         self.clicks_history = []     # To keep a temporary click log
         self.sq_selected = ()        # To save the square the user selected
+        # variables for visual effects
+        self.suggestions = []
 
     # Note: 
     # 1. The co-ordinates recived are x-> col, y-> row but this function sets it back to the standard convention x -> row, y-> col
     #       
-    def handle_left_click(self,location, engine):  
+    def handle_left_click(self,location, engine) : 
+            # 0. Clear the prev data
+            # self.suggestions = []
             # 1. Calculate selected co-ordinates
             col = location[0]//square_size 
             row = location[1]//square_size
+            # *** Check:01  if opposite colors piece is selected in selection-step, return immediately 
+            if len(self.clicks_history) == 0 and engine.move_system.is_enemy_piece((row,col),engine.white_turn):
+                return
             # 2. Check if its a deselect
             if(self.sq_selected == (row,col)):
-                self.sq_selected = ()
-                self.clicks_history = []
+                self.clean_inputs()
                 return
             # 3. Else add it to history
             else:
@@ -110,23 +128,34 @@ class Input:
             print(f"White's turn ? {engine.white_turn}")
             if (len(self.clicks_history)) == 1:
                 if(engine.move_system.is_empty_square(self.sq_selected)):       # if empty space is selected, clean memory
-                    print(self.clicks_history)
-                    self.sq_selected = ()
-                    self.clicks_history = []
+                    self.clean_inputs()
                     return
-                else:
-                    pass
-                    engine.move_system.get_move_suggestions(self.sq_selected,engine.white_turn)
-                    
+                else:                                                           # if a piece is selected
+                    print(self.clicks_history)
+                    self.suggestions = engine.move_system.get_move_suggestions(self.sq_selected,engine.white_turn)
+                    print(f"Suggestions: {self.suggestions}")
+
             # 5. 2nd Click (Action-move)
             else:
-                engine.move_system.move_piece(self.sq_selected,self.clicks_history)
+            # *** Check-02, if 2nd move is not in the suggestion -> clean inputs and return
+                if self.clicks_history[1] not in self.suggestions:
+                    print(f"1st:{self.clicks_history[1]}")
+                    self.clean_inputs()
+                    return
+                success = engine.move_system.move_piece(self.sq_selected,self.clicks_history, engine.white_turn)
+                print(f"hello!{success}")
+                # Pawn-Promotion, needs extra input, which piece to convert into ? 
                 # Success/Fail
                 print(self.clicks_history)
-                self.sq_selected = ()
-                self.clicks_history = []
-                engine.white_turn = not(engine.white_turn)
-                return
+                if success:
+                    self.clean_inputs()
+                    engine.white_turn = not(engine.white_turn)
+
+    # --- Helpers --- 
+    def clean_inputs(self):
+        self.sq_selected = ()
+        self.clicks_history = []
+        self.suggestions = []
 
 
 
