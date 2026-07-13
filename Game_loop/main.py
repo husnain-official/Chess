@@ -1,0 +1,156 @@
+import pygame 
+import sys
+from Engine.chess_engine import Engine
+from Front_end.board import Board_visuals
+
+
+# 1. Initillization
+screen_wirdth = screen_height = 512         # Can be increased, but images resolution must be increased then as well 
+dimensions = 8                              # Board is 8x8 squares
+square_size = screen_height // 8
+images = {}                                 # To store the images of pieces
+
+pygame.init()                               # Boots up all pygames modules
+screen = pygame.display.set_mode((screen_wirdth,screen_height))
+pygame.display.set_caption("Chess")
+# Note to self: explore all the options of pygame.display.set/
+
+# A clock to control framerate, whatever that means
+clock = pygame.time.Clock()
+
+# 2. Game Loop
+def main():
+    manager = Game_manager(screen,square_size,dimensions)
+    manager.game_UI.load_images()   # We load images just once
+    running = True
+    '''                                                                                                     '''
+    while(running):
+        # I.    Event Handeling (Input)
+        mx, my = pygame.mouse.get_pos()         # Get mouse input 
+        location = [mx,my]
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:               # If the user clicks the window's 'X'
+                running = False
+            if event.type == pygame.MOUSEBUTTONDOWN:    # True when a button(mouse) is pressed
+                if event.button == 1:        # Left-click
+                    manager.manage_left_click(location)
+
+                elif event.button == 3:       # Right-click
+                    pass
+                elif event.button == 2:       # Middle/Scroll-wheel
+                    pass
+            
+            if event.type == pygame.MOUSEBUTTONUP:
+                pass
+
+        # II.   Game Logic ()
+        game_state = manager.engine.game_state
+
+        # III.  Rendering (Output)
+        manager.game_UI.draw_game_state(game_state,manager.suggestions)
+    
+        pygame.display.flip() 
+
+        clock.tick(30)
+
+    # 3. Clean Quit
+    pygame.quit()
+    sys.exit()
+
+class Game_manager:
+    def __init__(self, screen, square_size:int, dimension: int):
+        # Objects being used
+        self.engine = Engine()
+        self.game_UI = Board_visuals(screen, square_size, dimension)
+        # self.mouse_input = Mouse_input(screen)
+        # System-state  variables
+        self.system_state = "RUNNING" # "Promotion" for pawn-promotion, "Pause" for pause
+        # Input-flow    variables 
+        self.clicks_history = []     # To keep a temporary click log
+        self.sq_selected = ()        # To save the square the user selected
+        # Visual-effect variables
+        self.suggestions = []
+        self.to_overlap = []
+        self.pieces = []
+
+    def manage_left_click(self, location):
+        # Get square selected
+        selected_sq = self.game_UI.from_pixels_to_square(location)
+        # Finish-02 |   Is this a pawn promotion completion ?
+        if self.system_state == "PROMOTION":
+            if selected_sq not in self.to_overlap:
+                return
+            index = self.to_overlap.index(selected_sq)
+            piece_selected = self.pieces[index]
+            self.engine.move_system.execute_promotion(self.clicks_history[0],self.clicks_history[1],piece_selected,self.engine.white_to_move)
+            self.engine.white_to_move = not(self.engine.white_to_move)
+            self.game_UI.draw_pieces(self.engine.game_state)
+            self.clean_inputs()
+            return
+        # Check-01  |   Is it a enemy piece ?
+        if len(self.clicks_history) == 0 and self.engine.move_system.is_enemy_piece(selected_sq, self.engine.white_to_move):
+            return
+        # Flow-01   |   Is it a deselect ?
+        if self.is_a_deselect(selected_sq):
+            self.clean_inputs()
+            return
+        #  Alt      |   Valid move, add it to input history
+        self.add_move_to_input_history(selected_sq)
+        # Flow-02   |   Is it a selection move ? CHECK if its a selection of empty square
+        if (len(self.clicks_history)) == 1:
+            if(self.engine.move_system.is_empty_square(selected_sq)):
+                self.clean_inputs()
+                return
+        #   Alt     |   A valid piece is selected, so generate and draw suggestions
+            else:
+                self.suggestions = self.engine.move_system.get_move_suggestions(self.sq_selected,self.engine.white_to_move)
+                print(self.clicks_history)
+                print(f"Suggestions: {self.suggestions}")
+                self.game_UI.draw_suggestions(self.suggestions)
+        # FLow-03   |   Its a action-move.  CHECK if selected_sq is part of suggestions i.e is a valid move ? 
+        if (len(self.clicks_history)) == 2:
+            if self.clicks_history[1] not in self.suggestions:
+                self.clean_inputs()
+                return
+        #   Alt     |   A valid move.   But, is it a pawn promotion ? 
+            if self.engine.move_system.is_pawn_promotion(self.clicks_history[0],self.clicks_history[1],self.engine.white_to_move):
+                self.system_state = "PROMOTION"
+                self.to_overlap,self.pieces = self.game_UI.get_pawn_promotion_visual_squares(self.clicks_history[1],self.engine.white_to_move)
+                self.game_UI.draw_promotion_pieces(self.to_overlap,self.pieces,location)
+                # Now next left_click should complete this promotion, and clean the input history, but calculating which piece was selected is difficult, no idea yet
+                return
+        #   Alt     |   A valid move.
+            success = self.engine.move_system.move_piece(self.clicks_history[0],self.clicks_history[1], self.engine.white_to_move)
+            print(self.clicks_history)
+        # Finish-01 |   Clean the input history, change the turn color(done by move_piece)
+            if success:
+                self.engine.white_to_move = not(self.engine.white_to_move)
+                self.clean_inputs()
+        
+
+
+    #   ---- Helpers ----
+    def is_a_deselect(self, sq_selected:tuple[int,int]) -> bool:
+        return self.sq_selected == sq_selected  # sorry for the bad naming 
+    def clean_inputs(self):
+        self.sq_selected = ()
+        self.clicks_history = []
+        self.suggestions = []
+    def add_move_to_input_history(self, sq_selected:tuple[int,int]):
+        self.sq_selected = sq_selected
+        self.clicks_history.append(self.sq_selected)
+
+
+'''
+    left click: 
+    1. convert pixels into square.
+    -  a check for row/col of recived sqaure here, so rest of code can be free of it    |   [OPTIONAL]
+    2. check if the opposite color piece is seleceted   |   [CHECK-01]
+    3. check if it is a deselect 
+'''
+
+
+
+
+if __name__ == "__main__":
+    main()

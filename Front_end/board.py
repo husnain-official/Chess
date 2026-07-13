@@ -1,121 +1,128 @@
 import pygame 
 import sys
 from Engine.chess_engine import Engine
+'''
+Board_visuals:
+1. Will draw everything.                            ->  UI of the game
+2. Will act as a translator for the mouse_input     ->  Conversion from pixels into square/(row,col)
+3. Will do 'some' necessary calculations            ->  Figure out where and what to display 
+Notes:
+- The co-ordinates for the pygame functions in this class use format: x-axis -> col, y-axis -> row |   eg: [2][0] means 1st row, 3rd column
+'''
+class Board_visuals:
+    def __init__(self,screen,square_size:int,dimensions:int):
+        self.screen = screen
+        self.images = {}
+        self.sq_size = square_size
+        self.dimension = dimensions
+    #   ---- UI-Role ----
+    # Load the images in the from assets folder into the variable
+    def load_images(self):
+        pieces = {"wR","wB","wK","wQ","wN","wp","bR","bB","bK","bQ","bN","bp"}
+        for piece in pieces:
+            self.images[piece] = pygame.transform.scale(pygame.image.load("./Front_end/Assets/"+piece+".png"),(self.sq_size,self.sq_size))
+            # Access images such as images["wR"]
+    # Draws the board of specified dimenstions
+    def draw_board(self):
+        colors = [pygame.Color("white"),pygame.Color("coral")]
+        for row in range(self.dimension):
+            for col in range(self.dimension):
+                color = colors[((col+row) % 2)]
+                pygame.draw.rect(self.screen, color, pygame.Rect(col*self.sq_size, row*self.sq_size, self.sq_size,self.sq_size))
+    # Draws the pieces on the board matching the game-state
+    def draw_pieces(self,game_state):
+        for row in range(self.dimension):
+            for col in range(self.dimension):
+                piece = game_state[row][col]
+                if piece != "..":
+                    self.screen.blit(self.images[piece],pygame.Rect(col*self.sq_size,row*self.sq_size,self.sq_size,self.sq_size))
+    # Highlights the squares which are valid moves for the selected piece
+    def draw_suggestions(self,suggestions: list[tuple[int,int]]):
+        if not suggestions:
+            return
+        # Create a surface the size of one square with alpha capability
+        highlight_surface = pygame.Surface((self.sq_size, self.sq_size), pygame.SRCALPHA)
+        # Define the color: (Red, Green, Blue, Alpha)
+        # Alpha ranges from 0 (invisible) to 255 (completely solid)
+        highlight_color = (0, 200, 0, 100)  
+        highlight_surface.fill(highlight_color)
+        for y,x in suggestions:
+            # Draw the transparent surface onto the main screen
+            self.screen.blit(highlight_surface, (x*self.sq_size,y*self.sq_size ))
+    #  Overlapps promotion choices and highlights the overlapping square
+    def draw_promotion_pieces(self, squares_to_overlap: list[tuple[int,int]], promo_pieces: list[str], mouse_pos):        
+        # 1. Dim the entire board
+        overlay = pygame.Surface((self.sq_size * 8, self.sq_size * 8), pygame.SRCALPHA)
+        overlay.fill((0, 0, 0, 150)) 
+        self.screen.blit(overlay, (0, 0))
 
-# 1. Initillization
-screen_wirdth = screen_height = 512         # Can be increased, but images resolution must be increased then as well 
-dimensions = 8                              # Board is 8x8 squares
-square_size = screen_height // 8
-print(f"Square-Size is {square_size}")
-images = {}                                 # To store the images of pieces
-
-pygame.init()                               # Boots up all pygames modules
-screen = pygame.display.set_mode((screen_wirdth,screen_height))
-pygame.display.set_caption("Chess")
-# Note to self: explore all the options of pygame.display.set/
-
-# A clock to control framerate, whatever that means
-clock = pygame.time.Clock()
-
-# 2. Game Loop
-def main():
-    running = True
-    load_images()     # We load imgaes just once
-    engine = Engine() # Create a instance of Engine
-    _input = Input()  # Create a instance of Input
-    # Variables used: 
-    while(running):
-        # I.    Event Handeling (Input)
-        mx, my = pygame.mouse.get_pos()         # Get mouse input 
-        location = [mx,my]
-        for event in pygame.event.get():
-            if event.type == pygame.QUIT:               # If the user clicks the window's 'X'
-                running = False
-            if event.type == pygame.MOUSEBUTTONDOWN:    # True when a button(mouse) is pressed
-                if event.button == 1:        # Left-click
-                    _input.handle_left_click(location,engine)
-                    # print(f"Game State\n{engine.game_state}")
-
-                elif event.button == 3:       # Right-click
-                    pass
-                elif event.button == 2:       # Middle/Scroll-wheel
-                    pass
+        # 2. Draw the pieces using zip()
+        # zip() matches the first square with the first piece, second with second, etc.
+        for square, piece in zip(squares_to_overlap, promo_pieces):
+            # Unpack clearly: square[0] is row, square[1] is col
+            sq_row, sq_col = square 
             
-            if event.type == pygame.MOUSEBUTTONUP:
-                pass
+            # Pygame Rect expects (X, Y, Width, Height) -> X is Col, Y is Row
+            rect = pygame.Rect(sq_col * self.sq_size, sq_row * self.sq_size, self.sq_size, self.sq_size)
+        
+            # Draw solid background
+            pygame.draw.rect(self.screen, (200, 200, 200), rect) 
+        
+            # Check for hover using the mouse_pos snapshot passed from main()
+            if rect.collidepoint(mouse_pos):
+                pygame.draw.rect(self.screen, (255, 215, 0), rect, 5) 
 
+            # Draw the actual chess piece image
+            self.screen.blit(self.images[piece], rect)
 
-        # II.   Game Logic ()
-        game_state = engine.game_state
+    # General function, draws:  1. Board, 2. Pieces, 3. Suggestions
+    def draw_game_state(self,game_state,suggestion: list[tuple[int,int]]):
+        self.draw_board()
+        self.draw_suggestions(suggestion)
+        self.draw_pieces(game_state)
 
-        # III.  Rendering (Output)
-        draw_game_state(screen,game_state,_input.suggestions)
-    
-        pygame.display.flip() 
+    #   ---- Translation-Role ----
+    def from_pixels_to_square(self,location:tuple[int,int]) -> tuple[int,int]:
+        return (location[1]//self.sq_size, location[0]//self.sq_size)
 
-        clock.tick(30)
+    #   ---- Multi-purpose-functions
+    def get_pawn_promotion_visual_squares(self, 
+        target_sq:      tuple[int,int], 
+        white_to_move:  bool) -> tuple[list[tuple[int,int]],list[str]]:
+        # 0. Variables Declaration
+        row, col  = target_sq  
+        direction = 0
+        # 1. variables Initilization
+        if white_to_move:
+            promotion_moves = ["wQ","wR","wB","wN"]
+        else:
+            promotion_moves = ["bQ","bR","bB","bN"]
+        if  0 <= col <= 4:
+            direction = 1
+        elif 5 <= col <= 7:
+            direction = -1
+        else:
+            return 
+        # 2. Setup the return values 
+        to_overlap = []
+        row,col = target_sq
+        for piece in promotion_moves:
+            square = (row,col)
+            col += direction
+            to_overlap.append(square)
+        return (to_overlap,promotion_moves)
 
-    # 3. Clean Quit
-    pygame.quit()
-    sys.exit()
-
-def load_images():
-    pieces = {"wR","wB","wK","wQ","wN","wp","bR","bB","bK","bQ","bN","bp"}
-    for piece in pieces:
-        images[piece] = pygame.transform.scale(pygame.image.load("./Front_end/Assets/"+piece+".png"),(square_size,square_size))
-    # Access images such as images["wR"]
-    
-def draw_board(screen):
-    colors = [pygame.Color("white"),pygame.Color("coral")]
-    for row in range(dimensions):
-        for col in range(dimensions):
-            color = colors[((col+row) % 2)]
-            pygame.draw.rect(screen, color, pygame.Rect(col*square_size, row*square_size, square_size,square_size))
-    
-def draw_pieces(screen,game_state):
-    for row in range(dimensions):
-        for col in range(dimensions):
-            piece = game_state[row][col]
-            if piece != "..":
-                screen.blit(images[piece],pygame.Rect(col*square_size,row*square_size,square_size,square_size))
-
-def draw_suggestions(screen,suggestions: list[tuple[int,int]]):
-    if not suggestions:
-        return
-    # Create a surface the size of one square with alpha capability
-    highlight_surface = pygame.Surface((square_size, square_size), pygame.SRCALPHA)
-    # Define the color: (Red, Green, Blue, Alpha)
-    # Alpha ranges from 0 (invisible) to 255 (completely solid)
-    highlight_color = (0, 200, 0, 100)  
-    highlight_surface.fill(highlight_color)
-    for y,x in suggestions:
-        # Draw the transparent surface onto the main screen
-        screen.blit(highlight_surface, (x*square_size,y*square_size ))
-
-def draw_game_state(screen,game_state,suggestion: list[tuple[int,int]]):
-    draw_board(screen)
-    draw_suggestions(screen,suggestion)
-    draw_pieces(screen,game_state)
-
-class Input:
-    def __init__(self): 
-        self.clicks_history = []     # To keep a temporary click log
-        self.sq_selected = ()        # To save the square the user selected
-        # variables for visual effects
-        self.suggestions = []
-
+class Mouse_input:
+    def __init__(self,square_size): 
+        pass
+        
     # Note: 
     # 1. The co-ordinates recived are x-> col, y-> row but this function sets it back to the standard convention x -> row, y-> col
     #       
     def handle_left_click(self,location, engine) : 
-            # 0. Clear the prev data
-            # self.suggestions = []
-            # 1. Calculate selected co-ordinates
-            col = location[0]//square_size 
-            row = location[1]//square_size
-            # *** Check:01  if opposite colors piece is selected in selection-step, return immediately 
-            if len(self.clicks_history) == 0 and engine.move_system.is_enemy_piece((row,col),engine.white_turn):
-                return
+            # 1. initilize variables used
+            row = location[0]
+            col = location[1]
             # 2. Check if its a deselect
             if(self.sq_selected == (row,col)):
                 self.clean_inputs()
@@ -139,12 +146,14 @@ class Input:
             else:
             # *** Check-02, if 2nd move is not in the suggestion -> clean inputs and return
                 if self.clicks_history[1] not in self.suggestions:
-                    print(f"1st:{self.clicks_history[1]}")
                     self.clean_inputs()
                     return
-                success = engine.move_system.move_piece(self.sq_selected,self.clicks_history, engine.white_turn)
-                print(f"hello!{success}")
                 # Pawn-Promotion, needs extra input, which piece to convert into ? 
+                if engine.move_system.is_pawn_promotion(self.clicks_history,engine.white_turn):
+                    print(f"hello!")
+
+                # 
+                success = engine.move_system.move_piece(self.sq_selected,self.clicks_history, engine.white_turn)
                 # Success/Fail
                 print(self.clicks_history)
                 if success:
@@ -152,14 +161,4 @@ class Input:
                     engine.white_turn = not(engine.white_turn)
 
     # --- Helpers --- 
-    def clean_inputs(self):
-        self.sq_selected = ()
-        self.clicks_history = []
-        self.suggestions = []
-
-
-
-
-
-if __name__ == "__main__":
-    main()
+    
