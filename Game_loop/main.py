@@ -31,6 +31,7 @@ def main():
         for event in pygame.event.get():
             if event.type == pygame.QUIT:               # If the user clicks the window's 'X'
                 running = False
+            ''' ----------  mouse  ---------- '''
             if event.type == pygame.MOUSEBUTTONDOWN:    # True when a button(mouse) is pressed
                 if event.button == 1:        # Left-click
                     manager.manage_left_click(location)
@@ -39,15 +40,23 @@ def main():
                     pass
                 elif event.button == 2:       # Middle/Scroll-wheel
                     pass
-            
             if event.type == pygame.MOUSEBUTTONUP:
                 pass
+            ''' ----------  keyboard  ---------- '''
+            # To check for "pause", "escape", K_UP, K_LEFT
+            if event.type == pygame.KEYDOWN:
+                if  event.key == pygame.K_RIGHT:
+                    manager.manage_right_arrow()
+                elif event.key == pygame.K_LEFT:
+                    manager.manage_left_arrow()
 
         # II.   Game Logic ()
         game_state = manager.engine.game_state
 
         # III.  Rendering (Output)
         manager.game_UI.draw_game_state(game_state,manager.suggestions)
+        if manager.system_state == "PROMOTION":
+            manager.game_UI.draw_promotion_pieces(manager.to_overlap,manager.pieces,location)
     
         pygame.display.flip() 
 
@@ -84,8 +93,9 @@ class Game_manager:
             piece_selected = self.pieces[index]
             self.engine.move_system.execute_promotion(self.clicks_history[0],self.clicks_history[1],piece_selected,self.engine.white_to_move)
             self.engine.white_to_move = not(self.engine.white_to_move)
-            self.game_UI.draw_pieces(self.engine.game_state)
             self.clean_inputs()
+            self.clean_promotion()
+            self.system_state  = "RUNNING"
             return
         # Check-01  |   Is it a enemy piece ?
         if len(self.clicks_history) == 0 and self.engine.move_system.is_enemy_piece(selected_sq, self.engine.white_to_move):
@@ -106,7 +116,6 @@ class Game_manager:
                 self.suggestions = self.engine.move_system.get_move_suggestions(self.sq_selected,self.engine.white_to_move)
                 print(self.clicks_history)
                 print(f"Suggestions: {self.suggestions}")
-                self.game_UI.draw_suggestions(self.suggestions)
         # FLow-03   |   Its a action-move.  CHECK if selected_sq is part of suggestions i.e is a valid move ? 
         if (len(self.clicks_history)) == 2:
             if self.clicks_history[1] not in self.suggestions:
@@ -122,10 +131,19 @@ class Game_manager:
         #   Alt     |   A valid move.
             success = self.engine.move_system.move_piece(self.clicks_history[0],self.clicks_history[1], self.engine.white_to_move)
             print(self.clicks_history)
+            print(f"LOG: \n{self.engine.move_system.move_log.undo_stack}")
         # Finish-01 |   Clean the input history, change the turn color(done by move_piece)
             if success:
                 self.engine.white_to_move = not(self.engine.white_to_move)
                 self.clean_inputs()
+        
+    def manage_left_arrow(self):
+        if self.engine.move_system.undo_move():
+            self.engine.white_to_move = not(self.engine.white_to_move)
+
+    def manage_right_arrow(self):
+        if self.engine.move_system.redo_move():
+            self.engine.white_to_move = not(self.engine.white_to_move)
         
 
 
@@ -133,20 +151,19 @@ class Game_manager:
     def is_a_deselect(self, sq_selected:tuple[int,int]) -> bool:
         return self.sq_selected == sq_selected  # sorry for the bad naming 
     def clean_inputs(self):
-        self.sq_selected = ()
-        self.clicks_history = []
-        self.suggestions = []
+        self.sq_selected = []
+        self.clicks_history.clear()
+        self.suggestions.clear()
+    def clean_promotion(self):
+        self.to_overlap.clear()
+        self.pieces.clear()
     def add_move_to_input_history(self, sq_selected:tuple[int,int]):
         self.sq_selected = sq_selected
         self.clicks_history.append(self.sq_selected)
 
 
 '''
-    left click: 
-    1. convert pixels into square.
-    -  a check for row/col of recived sqaure here, so rest of code can be free of it    |   [OPTIONAL]
-    2. check if the opposite color piece is seleceted   |   [CHECK-01]
-    3. check if it is a deselect 
+     
 '''
 
 

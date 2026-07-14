@@ -20,7 +20,8 @@ class Engine:
 Responsibilities:
 1. Move pieces in memory    
 2. Check if move being made is valid or not     
-3. Check for exceptions like pawn promo or en passant
+3. Check for exceptions like pawn promo or en passant or King's safety
+4. NOTE: maintaing move_log_system is this class's responsibility.
 Notes:
 - The co-ordinates for the game_state uses format: x -> row, y -> col   |   eg: [2][0] means 3rd row, 1st column
 '''
@@ -29,6 +30,7 @@ class Move:
         self.board_state = board_state
         self.valid_moves = []
         self.captures_possible = []
+        self.move_log = Move_log_system()
 
     # --- Called by Game-manager ---
     # To move the piece in memory 
@@ -51,9 +53,11 @@ class Move:
         if target_sq not in self.valid_moves:
             return False
         # Change the Memory Accordingly
+        piece_captured =  self.board_state[target_row][target_col] 
         self.board_state[target_row][target_col] = piece_to_move
         self.board_state[start_row][start_col] = ".."
-        # Finally change the to_move_option
+        # Finally update the move_log
+        self.move_log.add_entry(start_sq,target_sq,piece_to_move,piece_captured,"")
         print(white_to_move)
         return True
     # To get a list of all the possible moves, for piece at start_sq
@@ -87,8 +91,42 @@ class Move:
             return False
         start_row,start_col = start_sq
         target_row,target_col = target_sq
+        piece_moved = self.board_state[start_row][start_col]
+        piece_captured =  self.board_state[target_row][target_col]
         self.board_state[target_row][target_col] = piece
         self.board_state[start_row][start_col] = ".."
+        # Finally update the move_log
+        self.move_log.add_entry(start_sq,target_sq,piece_moved,piece_captured,piece)
+    # To undo the move :)
+    def undo_move(self) -> bool:
+        output = self.move_log.process_undo()
+        if not output:
+            return False
+        start_sq, end_sq, piece_moved, piece_captured, promoted_to =  output
+        start_row, start_col = start_sq
+        end_row, end_col = end_sq
+        # Step:1 Move the piece at 'end' back to 'start'
+        self.board_state[start_row][start_col] = piece_moved
+        self.board_state[end_row][end_col] = ".."
+        # Step:2 If it was a capture, then re-spawn the captured piece
+        if piece_captured != ".." :
+            self.board_state[end_row][end_col] = piece_captured
+        # Step:4 Its the manager's responsibility to update the 'white_to_move' bool now.abs
+        return True
+    # To redo the move :)
+    def redo_move(self) -> bool:
+        output = self.move_log.process_redo()
+        if not output:
+            return False
+        start_sq, end_sq, piece_moved, piece_captured, promoted_to = output
+        start_row, start_col = start_sq
+        end_row, end_col = end_sq
+        # Step:1 Move the piece 
+        self.board_state[end_row][end_col] = promoted_to if promoted_to else piece_moved
+        self.board_state[start_row][start_col] = ".."
+        # Step:2 Its the manager's responsibility to update the 'white_to_move' bool now.abs
+        return True
+
 
     # --- Helpers ---
     # To check if the selection of a square is valid or not.
@@ -124,9 +162,6 @@ class Move:
             return False
         target_row ,target_col  = target_sq 
         return target_row == 7 or target_row == 0          
-    # To change the move color
-        
-        
 
     # To get a list of valid moves of sliding pieces(Queen, Rook, Bishop)
     def get_sliding_moves(self, 
@@ -157,8 +192,6 @@ class Move:
         # print(f"Captures are: \n{captures_possible}" )
         return valid_moves
     
-    
-
     # --- Valid moves generation ---
     # Rook the TANK
     def generate_rook_valid_moves(self, start_sq: tuple[int,int], white_to_move:bool) -> list[tuple[int,int]]:
@@ -251,3 +284,62 @@ class Move:
                     
                     # Future spots for En Passant hooks can go right here!
         return valid_moves
+
+'''
+Responsibilities:
+1. At each move: store that moves details in a list/log
+2. Undo-Moves/Redo-Moves
+3. NOTE: updating white_to_move is the responsibility of the manager, this class will not be touching it.
+4. NOTE: move_log_system should just maintain the logs, the actual moving will be done by the move_system
+5. NOTE: A move_system contains a move_log_system. 
+6. NOTE: Move_log is a internal class -> meaning it is completely hidden to outside and only to be used by move_system
+'''
+from dataclasses import  dataclass
+import copy
+@dataclass
+class Move_log_entry:
+    start_sq   :tuple[int,int]     # Square form where piece moved
+    end_sq     :tuple[int,int]     # Square to the piece moved to 
+    piece_moved:str                # The piece that moved from start to end
+    captured   :str                # The piece previously at end_sq
+    promoted_to:str = ""           # The piece the piece_moved got promoted into
+class Move_log_system:
+    def __init__(self):
+        self.undo_stack = []       # Everytime a move is made, it is stored in this 
+        self.redo_stack = []       # After every undo the popped entry is pushed into here
+
+    # To add the latest move to the log
+    def add_entry(self, start:tuple[int,int], end:tuple[int,int], moved:str, captured:str, promoted_to:str):
+        # Add the new entry in undo_stack
+        entry = Move_log_entry(start,end,moved,captured,promoted_to)
+        self.undo_stack.append(entry)
+        # All new moves clear the redo_stack. [ Branching-Rule ]
+        self.redo_stack.clear()
+    
+    # ---- Function to provide information for move_system(to update game_state) ----
+    # Processes the undo request.
+    # Returns: (start_sq, end_sq,piece_moved, captured, promoted_to) OR None if stack is empty
+    def process_undo(self) -> tuple[tuple[int, int], tuple[int, int], str, str, str] | None:
+        # Check-01
+        if not self.undo_stack:
+            return None
+        # 1. Extract the data to use
+        entry = self.undo_stack.pop()
+        # 2. Save it for future use
+        self.redo_stack.append(entry)
+        # 3. Return data
+        return (entry.start_sq, entry.end_sq, entry.piece_moved, entry.captured, entry.promoted_to)
+    
+    # Process the redo request.
+    # Returns: (start_sq, end_sq,piece_moved, captured, promoted_to) OR None if stack is empty
+    def process_redo(self) -> tuple[tuple[int, int], tuple[int, int], str, str, str] | None:
+        if not self.redo_stack:
+            return None
+        # Extract info
+        entry = self.redo_stack.pop()
+        # Push it back into the active history i.e self.undo_stack
+        self.undo_stack.append(entry)
+        # Return the data to update game-state
+        return (entry.start_sq, entry.end_sq, entry.piece_moved,entry.captured, entry.promoted_to)
+
+        
