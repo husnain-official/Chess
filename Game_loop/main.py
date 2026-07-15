@@ -71,7 +71,6 @@ class Game_manager:
         # Objects being used
         self.engine = Engine()
         self.game_UI = Board_visuals(screen, square_size, dimension)
-        # self.mouse_input = Mouse_input(screen)
         # System-state  variables
         self.system_state = "RUNNING" # "Promotion" for pawn-promotion, "Pause" for pause
         # Input-flow    variables 
@@ -115,7 +114,7 @@ class Game_manager:
             else:
                 self.suggestions = self.engine.move_system.get_move_suggestions(self.sq_selected,self.engine.white_to_move)
                 print(self.clicks_history)
-                print(f"Suggestions: {self.suggestions}")
+                print(f"Legal: {self.engine.move_system.strictly_legal_moves}")
         # FLow-03   |   Its a action-move.  CHECK if selected_sq is part of suggestions i.e is a valid move ? 
         if (len(self.clicks_history)) == 2:
             if self.clicks_history[1] not in self.suggestions:
@@ -129,13 +128,13 @@ class Game_manager:
                 # Now next left_click should complete this promotion, and clean the input history, but calculating which piece was selected is difficult, no idea yet
                 return
         #   Alt     |   A valid move.
-            success = self.engine.move_system.move_piece(self.clicks_history[0],self.clicks_history[1], self.engine.white_to_move)
+            success = self.engine.move_system.confirm_move(self.clicks_history[0],self.clicks_history[1], self.engine.white_to_move)
             print(self.clicks_history)
-            print(f"LOG: \n{self.engine.move_system.move_log.undo_stack}")
-        # Finish-01 |   Clean the input history, change the turn color(done by move_piece)
+            # print(f"LOG: \n{self.engine.move_system.move_log.undo_stack}")
+        # Finish-01 |   Clean the input history, change the turn color(done by manager, itself)
+            self.clean_inputs()
             if success:
                 self.engine.white_to_move = not(self.engine.white_to_move)
-                self.clean_inputs()
         
     def manage_left_arrow(self):
         if self.engine.move_system.undo_move():
