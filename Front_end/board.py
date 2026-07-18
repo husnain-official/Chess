@@ -74,7 +74,41 @@ class Board_visuals:
 
             # Draw the actual chess piece image
             self.screen.blit(self.images[piece], rect)
+    #  Highlights the checkmated king's square and announces the winner
+    def draw_checkmate(self, king_sq: tuple[int,int], white_to_move: bool):
+        '''
+        @use:     Draws a dimmed board with the king's square marked in red,
+                  and shows which color won in the center of the screen.
+        @param:   king_sq,        (row,col) of the king that is in checkmate
+                   white_to_move,  whose turn it *was* when checkmate was detected
+                                   -> the side NOT to move delivered the mate, so they win
+        '''
+        if not king_sq:
+            return
+        row, col = king_sq
+        board_px = self.sq_size * self.dimension
 
+        # 1. Dim the whole board first, so the highlight/text pop on top of it
+        overlay = pygame.Surface((board_px, board_px), pygame.SRCALPHA)
+        overlay.fill((0, 0, 0, 150))
+        self.screen.blit(overlay, (0, 0))
+
+        # 2. Light red overlay on the king's square
+        king_rect = pygame.Rect(col*self.sq_size, row*self.sq_size, self.sq_size, self.sq_size)
+        highlight_surface = pygame.Surface((self.sq_size, self.sq_size), pygame.SRCALPHA)
+        highlight_surface.fill((255, 0, 0, 100))
+        self.screen.blit(highlight_surface, (col*self.sq_size, row*self.sq_size))
+
+        # 3. Solid red boundary around the king's square
+        pygame.draw.rect(self.screen, pygame.Color("red"), king_rect, 5)
+
+        # 4. Figure out and render the winner text, centered on the board
+        winner = "Black" if white_to_move else "White"
+        font = pygame.font.SysFont("Arial", self.sq_size, bold=True)
+        text_surface = font.render(f"{winner} Wins!", True, pygame.Color("gold"))
+        text_rect = text_surface.get_rect(center=(board_px // 2, board_px // 2))
+        self.screen.blit(text_surface, text_rect)
+    
     # General function, draws:  1. Board, 2. Pieces, 3. Suggestions
     def draw_game_state(self,game_state,suggestion: list[tuple[int,int]]):
         self.draw_board()

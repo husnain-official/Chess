@@ -31,10 +31,12 @@ def main():
         for event in pygame.event.get():
             if event.type == pygame.QUIT:               # If the user clicks the window's 'X'
                 running = False
+            if manager.system_state != "RUNNING" and manager.system_state != "PROMOTION":
+                continue
             ''' ----------  mouse  ---------- '''
             if event.type == pygame.MOUSEBUTTONDOWN:    # True when a button(mouse) is pressed
                 if event.button == 1:        # Left-click
-                    manager.manage_left_click(location)
+                   manager.manage_left_click(location)
 
                 elif event.button == 3:       # Right-click
                     pass
@@ -55,8 +57,15 @@ def main():
 
         # III.  Rendering (Output)
         manager.game_UI.draw_game_state(game_state,manager.suggestions)
+        game_status = manager.engine.game_status
         if manager.system_state == "PROMOTION":
             manager.game_UI.draw_promotion_pieces(manager.to_overlap,manager.pieces,location)
+        if  game_status == manager.engine.game_status.WHITE_WINS:
+            king_sq = manager.engine.black_king
+            manager.game_UI.draw_checkmate(king_sq,manager.engine.white_to_move)
+        if game_status == manager.engine.game_status.BLACK_WINS:
+            king_sq = manager.engine.white_king
+            manager.game_UI.draw_checkmate(king_sq,manager.engine.white_to_move)
     
         pygame.display.flip() 
 
@@ -115,6 +124,7 @@ class Game_manager:
                 self.suggestions = self.engine.rules.get_move_suggestions(self.sq_selected,kings_positon,self.engine.white_to_move,)
                 print(self.clicks_history)
                 print(f"Legal: {self.engine.rules.strictly_legal_moves}")
+        
         # FLow-03   |   Its a action-move.  CHECK if selected_sq is part of suggestions i.e is a valid move ? 
         if (len(self.clicks_history)) == 2:
             if self.clicks_history[1] not in self.suggestions:
@@ -129,9 +139,11 @@ class Game_manager:
                 return
         #   Alt     |   A valid move.
             success = self.engine.confirm_move(self.clicks_history[0],self.clicks_history[1])
+            self.engine.evaluate_game_status()
             print(self.clicks_history)
-        # Finish-01 |   Clean the input history, change the turn color(done by manager, itself)
-            self.clean_inputs()
+        # Finish-01 |   Clean the input history
+            if success:
+                self.clean_inputs()
         
     def manage_left_arrow(self):
         self.engine.undo_move()

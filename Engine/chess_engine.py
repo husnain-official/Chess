@@ -1,3 +1,12 @@
+from enum import Enum, auto
+class Game_status(Enum):
+    ONGOING = auto()
+    WHITE_WINS = auto()
+    BLACK_WINS = auto()
+    STALEMATE = auto()
+    DRAW_BY_REPETITION = auto() 
+    DRAW_50_MOVE = auto()
+    DRAW_INSUFFICIENT_MATERIAL = auto()
 class Engine:
     def __init__(self):
         self.game_state = [
@@ -10,6 +19,7 @@ class Engine:
             ["wp","wp","wp","wp","wp","wp","wp","wp"],
             ["wR","wN","wB","wQ","wK","wB","wN","wR"]
         ]
+        self.game_status = Game_status.ONGOING
         self.white_to_move = True
         # for Move_validator usage:
         self.white_king = (7,4)     # For the king's safety function, we need to know the kings position at all time
@@ -53,18 +63,13 @@ class Engine:
         if target_sq not in valid_moves:
             return False
 
-        #  *** Check:04 ***   Is it a checkmate ?
-        # if self.rules.strictly_legal_moves == 0:
-        #     color = "White" if self.white_to_move else "Black"
-        #     print(f"CheckMate! {color} Wins")  
-        #     return False 
 
         # 1. Move the pieces in the game_state
         piece_captured =  self.game_state[target_row][target_col] 
         self.game_state[target_row][target_col] = piece_to_move
         self.game_state[start_row][start_col] = ".."
 
-        #  *** Check:05 ***   Clean-up if it was an en-passant
+        #  *** Check:04 ***   Clean-up if it was an en-passant
         if en_passant:
             piece_captured = self.game_state[start_row][target_col]   
             self.game_state[start_row][target_col] = ".."   # Remove the "captured" pawn
@@ -175,12 +180,37 @@ class Engine:
                 self.black_king = location
             elif 'w' in piece:
                 self.white_king = location
-
+    # To get the kings position which can move in this turn
     def current_kings_position(self) -> tuple[int,int]:
         if self.white_to_move:
             return self.white_king
         else:
             return self.black_king
+    # To predict if the color has a valid move to play or not
+    def has_any_legal_moves(self) -> bool:
+        own_color = "w" if self.white_to_move else "b"
+        kings_pos = self.current_kings_position()
+        for row in range(8):
+            for col in range(8):
+                piece = self.game_state[row][col]
+                if piece == ".." or piece[0] != own_color:
+                    continue
+                start_sq = (row, col)
+                legal_moves = self.rules.get_move_suggestions(start_sq, kings_pos, self.white_to_move, True)
+                if legal_moves:
+                    return True
+        return False
+    # To update the game_status
+    def evaluate_game_status(self):
+        if not self.has_any_legal_moves():
+            king_sq = self.current_kings_position()
+            in_check = self.rules.king_in_check(self.white_to_move, king_sq)
+            if in_check:
+                self.game_status =  Game_status.BLACK_WINS if self.white_to_move else Game_status.WHITE_WINS
+                return self.game_status
+            # Here other states will come later on, like Stale-Mate, Draw by insufficient/50
+        self.game_status =  Game_status.ONGOING
+        return self.game_status
 
 '''
 Responsibilities:
@@ -209,7 +239,8 @@ class Move_validator:
     def get_move_suggestions(self,
         start_sq: tuple[int,int],
         kings_positon:tuple[int,int],
-        white_to_move:bool) -> list[tuple[int,int]]:
+        white_to_move:bool,
+        stop_early: bool = False) -> list[tuple[int,int]]:
         moves = [] 
         piece = self.get_selected_piece(start_sq) 
         if piece == "..":
@@ -230,7 +261,8 @@ class Move_validator:
             last_move = self.move_log.get_last_move(start_sq[0])
             moves = self.generate_pawn_valid_moves(start_sq, white_to_move, last_move)
         self.valid_moves = moves
-        legal_moves = self.pseudo_to_strict_legal(start_sq,kings_positon,white_to_move)
+        legal_moves = self.pseudo_to_strict_legal(start_sq,kings_positon,white_to_move,stop_early)
+
         return legal_moves
 
     # ---- Helpers ----
@@ -288,7 +320,10 @@ class Move_validator:
             return False
         target_row ,target_col  = target_sq 
         return target_row == 7 or target_row == 0          
-    
+    # 
+    def is_check_mate(self) -> bool:
+        return len(self.strictly_legal_moves) == 0
+
     # --- Internal-Functions ---
     def get_sliding_moves(self, 
         start_sq:    tuple[int,int], 
@@ -327,7 +362,8 @@ class Move_validator:
     def pseudo_to_strict_legal(self,
         start_sq:tuple[int,int],
         kings_positon:tuple[int,int],
-        white_to_move:bool,) -> list[tuple[int,int]]:
+        white_to_move:bool,
+        stop_early: bool = False) -> list[tuple[int,int]]:
         '''
         @use:           takes a list of pseduo legal moves and edits the self.legal_moves into strictly legal moves from it
         @param:         start_sq:       square with the piece for which the legal moves are being search for 
@@ -352,7 +388,11 @@ class Move_validator:
             else:
                 strictly_legal_moves.append(target_sq)
                 self.unmove(start_sq,target_sq, captured)
-
+                # *** Check-01 ***  Is this for the min-max algorithm ?
+                if stop_early:
+                    self.strictly_legal_moves = strictly_legal_moves
+                    return strictly_legal_moves
+            
         self.strictly_legal_moves = strictly_legal_moves
         return strictly_legal_moves
     #
@@ -597,7 +637,7 @@ class Move_log_entry:
 class Move_log_system:
     def __init__(self):
         self.undo_stack = []       # Everytime a move is made, it is stored in this 
-        self.redo_stack = []       # After every undo the popped entry is pushed into here      
+        self.redo_stack = []       # After every undo the popped entry is pushed into here   
 
     # To add the latest move to the log
     def add_entry(self, 
