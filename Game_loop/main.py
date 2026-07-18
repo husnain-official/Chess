@@ -90,14 +90,13 @@ class Game_manager:
                 return
             index = self.to_overlap.index(selected_sq)
             piece_selected = self.pieces[index]
-            self.engine.move_system.execute_promotion(self.clicks_history[0],self.clicks_history[1],piece_selected,self.engine.white_to_move)
-            self.engine.white_to_move = not(self.engine.white_to_move)
+            self.engine.execute_promotion(self.clicks_history[0],self.clicks_history[1],piece_selected)
             self.clean_inputs()
             self.clean_promotion()
             self.system_state  = "RUNNING"
             return
         # Check-01  |   Is it a enemy piece ?
-        if len(self.clicks_history) == 0 and self.engine.move_system.is_enemy_piece(selected_sq, self.engine.white_to_move):
+        if len(self.clicks_history) == 0 and self.engine.rules.is_enemy_piece(selected_sq, self.engine.white_to_move):
             return
         # Flow-01   |   Is it a deselect ?
         if self.is_a_deselect(selected_sq):
@@ -107,43 +106,39 @@ class Game_manager:
         self.add_move_to_input_history(selected_sq)
         # Flow-02   |   Is it a selection move ? CHECK if its a selection of empty square
         if (len(self.clicks_history)) == 1:
-            if(self.engine.move_system.is_empty_square(selected_sq)):
+            if(self.engine.rules.is_empty_square(selected_sq)):
                 self.clean_inputs()
                 return
         #   Alt     |   A valid piece is selected, so generate and draw suggestions
             else:
-                self.suggestions = self.engine.move_system.get_move_suggestions(self.sq_selected,self.engine.white_to_move)
+                kings_positon = self.engine.current_kings_position()
+                self.suggestions = self.engine.rules.get_move_suggestions(self.sq_selected,kings_positon,self.engine.white_to_move,)
                 print(self.clicks_history)
-                print(f"Legal: {self.engine.move_system.strictly_legal_moves}")
+                print(f"Legal: {self.engine.rules.strictly_legal_moves}")
         # FLow-03   |   Its a action-move.  CHECK if selected_sq is part of suggestions i.e is a valid move ? 
         if (len(self.clicks_history)) == 2:
             if self.clicks_history[1] not in self.suggestions:
                 self.clean_inputs()
                 return
         #   Alt     |   A valid move.   But, is it a pawn promotion ? 
-            if self.engine.move_system.is_pawn_promotion(self.clicks_history[0],self.clicks_history[1],self.engine.white_to_move):
+            if self.engine.rules.is_pawn_promotion(self.clicks_history[0],self.clicks_history[1],self.engine.white_to_move):
                 self.system_state = "PROMOTION"
                 self.to_overlap,self.pieces = self.game_UI.get_pawn_promotion_visual_squares(self.clicks_history[1],self.engine.white_to_move)
                 self.game_UI.draw_promotion_pieces(self.to_overlap,self.pieces,location)
                 # Now next left_click should complete this promotion, and clean the input history, but calculating which piece was selected is difficult, no idea yet
                 return
         #   Alt     |   A valid move.
-            success = self.engine.move_system.confirm_move(self.clicks_history[0],self.clicks_history[1], self.engine.white_to_move)
+            success = self.engine.confirm_move(self.clicks_history[0],self.clicks_history[1])
             print(self.clicks_history)
-            # print(f"LOG: \n{self.engine.move_system.move_log.undo_stack}")
         # Finish-01 |   Clean the input history, change the turn color(done by manager, itself)
             self.clean_inputs()
-            if success:
-                self.engine.white_to_move = not(self.engine.white_to_move)
         
     def manage_left_arrow(self):
-        if self.engine.move_system.undo_move():
-            self.engine.white_to_move = not(self.engine.white_to_move)
+        self.engine.undo_move()
 
     def manage_right_arrow(self):
-        if self.engine.move_system.redo_move():
-            self.engine.white_to_move = not(self.engine.white_to_move)
-        
+        self.engine.redo_move()
+                
 
 
     #   ---- Helpers ----

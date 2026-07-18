@@ -11,9 +11,176 @@ class Engine:
             ["wR","wN","wB","wQ","wK","wB","wN","wR"]
         ]
         self.white_to_move = True
-        self.move_log = []
-        self.move_system = Move(self.game_state) # move_system is a part of Engine
+        # for Move_validator usage:
+        self.white_king = (7,4)     # For the king's safety function, we need to know the kings position at all time
+        self.black_king = (0,4)     # Remove this hard-codded values later on
+        # sub-systems
+        self.logs = Move_log_system()
+        self.rules = Move_validator(self.game_state, self.logs) # move_system is a part of Engine
 
+    # ---- Updating-The-Board-State ----
+    '''
+        FLOW:   |   Called by Manager 
+        Use:    |   Recives a move, checks if it follows all rules, and accepts/rejects it.
+        Calls:  |   1. rules.get_move_suggestions(),  2. logs.update_kings_position(),    3. logs.add_entry()
+        Returns |   bool -> True if move made successfully, False if move failed.
+        '''
+    def confirm_move(self,
+        start_sq : tuple[int,int],
+        target_sq: tuple[int,int]) -> bool:
+        # 0. Initilize variables
+        start_row, start_col = start_sq
+        target_row, target_col = target_sq
+        piece_to_move = self.game_state[start_row][start_col]
+        en_passant = False
+
+        # *** Check:01 ***   Check if its the white/blacks turn to move.
+        if self.white_to_move and piece_to_move[0] == 'b':
+            return False
+        if not self.white_to_move and piece_to_move[0] == 'w':
+            return False
+
+        #  *** Check:02 ***   Is the current move an en-pasant ? 
+        is_pawn = "p" in piece_to_move
+        is_diagonal = start_col != target_col
+        if is_pawn and is_diagonal and self.game_state[target_row][target_col] == "..":
+            en_passant = True
+
+        #  *** Check:03 ***   Check if move is legal     
+        current_king = self.current_kings_position() 
+        valid_moves =  self.rules.get_move_suggestions(start_sq,current_king,self.white_to_move)
+        # NOTE: The get_move_suggestions is being called twice for each move right now, once when the piece is selected and second for internal
+        if target_sq not in valid_moves:
+            return False
+
+        #  *** Check:04 ***   Is it a checkmate ?
+        # if self.rules.strictly_legal_moves == 0:
+        #     color = "White" if self.white_to_move else "Black"
+        #     print(f"CheckMate! {color} Wins")  
+        #     return False 
+
+        # 1. Move the pieces in the game_state
+        piece_captured =  self.game_state[target_row][target_col] 
+        self.game_state[target_row][target_col] = piece_to_move
+        self.game_state[start_row][start_col] = ".."
+
+        #  *** Check:05 ***   Clean-up if it was an en-passant
+        if en_passant:
+            piece_captured = self.game_state[start_row][target_col]   
+            self.game_state[start_row][target_col] = ".."   # Remove the "captured" pawn
+        
+        # 2. update the move_log
+        self.update_kings_position(target_sq,piece_to_move)
+        self.logs.add_entry(start_sq,target_sq,piece_to_move,piece_captured,"", en_passant)
+        # NOTE: Updating white_to_move is solely the Engine's responsibility
+        self.white_to_move = not(self.white_to_move)  # will change only at the end
+        return True
+    
+    '''
+        FLOW:01 |   Called by Manager 
+        Use:    |   Recives a promotion move, checks if it follows all rules, and accepts/rejects it.
+        Calls:  |   1. logs.add_entry()
+        Returns |   bool -> True if promotion made successfully, False if promotion failed.
+        '''
+    def execute_promotion(self,
+        start_sq:tuple[int,int],
+        target_sq:tuple[int,int],
+        piece:str) -> bool:
+        # *** Check-01 ***
+        if target_sq not in self.rules.strictly_legal_moves:
+            return False
+        # 1. Update game_state.
+        start_row,start_col = start_sq
+        target_row,target_col = target_sq
+        piece_moved = self.game_state[start_row][start_col]
+        piece_captured =  self.game_state[target_row][target_col]
+        self.game_state[target_row][target_col] = piece
+        self.game_state[start_row][start_col] = ".."
+        # 2. Update the move_log 
+        self.logs.add_entry(start_sq,target_sq,piece_moved,piece_captured,piece)
+        # 3. NOTE: Updating white_to_move is solely the Engine's responsibility
+        self.white_to_move = not(self.white_to_move)  # will change only at the end
+
+    '''
+        FLOW    |   Called by Manager 
+        Use:    |   Un-do's the latest move from the board_state
+        Calls:  |   1. logs.process_undo()
+        Returns |   bool -> True if undo successful , False if undo fails(when no prior moves exist)
+        '''
+    def undo_move(self) -> bool:
+        # 1. Receive Relevent Info
+        output = self.logs.process_undo()
+        # *** Check-01 ***
+        if not output:
+            return False
+        # 2. Initilize into variables
+        start_sq, end_sq, piece_moved, piece_captured, promoted_to,en_passant =  output
+        start_row, start_col = start_sq
+        end_row, end_col = end_sq
+        # 3. Move the piece at 'end' back to 'start'
+        self.game_state[start_row][start_col] = piece_moved
+        self.game_state[end_row][end_col] = ".."
+        # 4. If it was a capture, then re-spawn the captured piece
+        if piece_captured != ".." :
+            if en_passant:
+                self.game_state[start_row][end_col] = piece_captured
+            else:
+                self.game_state[end_row][end_col] = piece_captured
+        # 5. Update the kings position if changed
+        if "K" in piece_moved:
+            if "w" in piece_moved:
+                self.white_king = end_sq
+            else:
+                self.black_king = end_sq
+        # 6. NOTE: Updating white_to_move is solely the Engine's responsibility
+        self.white_to_move = not(self.white_to_move)  # will change only at the end
+        return True
+
+    '''
+        FLOW    |   Called by Manager 
+        Use:    |   If a move was previously undone, then this re-do's it. 
+        Calls:  |   1. logs.process_undo()
+        Returns |   bool -> True if redo successful , False if redo fails(when current board_state is the latest one)
+        '''
+    def redo_move(self) -> bool:
+        # 1. Receive Relevent Info
+        output = self.logs.process_redo()
+        # *** Check-01 ***
+        if not output:
+            return False
+        # 2. Initilize into variables
+        start_sq, end_sq, piece_moved, piece_captured, promoted_to, en_passant = output
+        start_row, start_col = start_sq
+        end_row, end_col = end_sq
+        # 3. Move the piece 
+        self.game_state[end_row][end_col] = promoted_to if promoted_to else piece_moved
+        self.game_state[start_row][start_col] = ".."
+        if en_passant:
+            self.game_state[start_row][end_col] = ".."
+        # 4. Update the kings position if changed
+        if "K" in piece_moved:
+            if "w" in piece_moved:
+                self.white_king = end_sq
+            else:
+                self.black_king = end_sq
+        # 5. NOTE: Updating white_to_move is solely the Engine's responsibility
+        self.white_to_move = not(self.white_to_move)  # will change only at the end
+        return True
+
+    # ---- Helpers ----
+    # Stores the updated king's position
+    def update_kings_position(self, location:tuple[int,int],piece:str):
+        if "K" in piece:
+            if 'b' in piece:
+                self.black_king = location
+            elif 'w' in piece:
+                self.white_king = location
+
+    def current_kings_position(self) -> tuple[int,int]:
+        if self.white_to_move:
+            return self.white_king
+        else:
+            return self.black_king
 
 '''
 Responsibilities:
@@ -24,52 +191,15 @@ Responsibilities:
 Notes:
 - The co-ordinates for the game_state uses format: x -> row, y -> col   |   eg: [2][0] means 3rd row, 1st column
 '''
-class Move:
-    def __init__(self, board_state: list[list[str]]):
+class Move_validator:
+    def __init__(self, board_state: list[list[str]], move_log):
         self.board_state = board_state      # pieces in memory
         self.valid_moves = []               # pseudo legal, may ignore king's safety.
         self.strictly_legal_moves = []      # legal-moves, all rules followed
         self.captures_possible = []         # Enemy's piece under attack
-        self.move_log = Move_log_system()   # The log-management-system's instance
-        self.in_check_from = []             # Pieces from which king is in direct attack
-
-    # --- Called by Game-manager ---
-    '''
-        FLOW:   |   Called by Manager 
-        Use:    |   Recives a move, checks if it follows all rules, and accepts/rejects it.
-        Calls:  |   1. get_move_suggestions(),  2. move_log.update_kings_position(),    3. move_log.add_entry()
-        Returns |   bool -> True if move made successfully, False if move failed.
-        '''
-    def confirm_move(self,
-        start_sq : tuple[int,int],
-        target_sq: tuple[int,int],
-        white_to_move: bool) -> bool:
-        # 0. Initilize variables
-        start_row, start_col = start_sq
-        target_row, target_col = target_sq
-        piece_to_move = self.board_state[start_row][start_col]
-
-        # *** Check:01 ***   Check if its the white/blacks turn to move.
-        if white_to_move and piece_to_move[0] == 'b':
-            return False
-        if not white_to_move and piece_to_move[0] == 'w':
-            return False
-
-        #  *** Check:02 ***   Check if move is valid      
-        self.valid_moves = self.get_move_suggestions(start_sq,white_to_move)    # NOTE: The get_move_suggestions is being called twice for each move right now, once when the piece is selected and second for internal
-        if target_sq not in self.strictly_legal_moves:
-            return False
-
-        # 1. Move the pieces in the game_state
-        piece_captured =  self.board_state[target_row][target_col] 
-        self.board_state[target_row][target_col] = piece_to_move
-        self.board_state[start_row][start_col] = ".."
-
-        # 2. update the move_log
-        self.move_log.update_kings_position(target_sq,piece_to_move)
-        self.move_log.add_entry(start_sq,target_sq,piece_to_move,piece_captured,"")
-        return True
-
+        self.move_log = move_log            # The log-management-system's instance
+        self.in_check_from = []             # Pieces from which king is in direct attack        
+    # ---- Called by Game-manager ----
     '''
         FLOW:   |   Called by: 1. Manager,  2. confirm_move()
         Use:    |   Receives start_sq, identifies piece, generates pseudo valid moves, narrows down and returns fully legal moves 
@@ -78,6 +208,7 @@ class Move:
         '''
     def get_move_suggestions(self,
         start_sq: tuple[int,int],
+        kings_positon:tuple[int,int],
         white_to_move:bool) -> list[tuple[int,int]]:
         moves = [] 
         piece = self.get_selected_piece(start_sq) 
@@ -95,96 +226,14 @@ class Move:
         elif piece_type == "K":
             moves = self.generate_king_valid_moves(start_sq, white_to_move)
         elif piece_type == "p":
-            moves = self.generate_pawn_valid_moves(start_sq, white_to_move)
+            # For-En-passant logic first we call the last move's data here and pass it to generate_pawn_moves()
+            last_move = self.move_log.get_last_move(start_sq[0])
+            moves = self.generate_pawn_valid_moves(start_sq, white_to_move, last_move)
         self.valid_moves = moves
-        legal_moves = self.pseudo_to_strict_legal(start_sq,white_to_move)
+        legal_moves = self.pseudo_to_strict_legal(start_sq,kings_positon,white_to_move)
         return legal_moves
 
-    '''
-        FLOW:01 |   Called by Manager 
-        Use:    |   Recives a promotion move, checks if it follows all rules, and accepts/rejects it.
-        Calls:  |   1. move_log.add_entry()
-        Returns |   bool -> True if promotion made successfully, False if promotion failed.
-        '''
-    def execute_promotion(self,
-        start_sq:tuple[int,int],
-        target_sq:tuple[int,int],
-        piece:str,
-        white_to_move:bool) -> bool:
-        # *** Check-01 ***
-        if target_sq not in self.strictly_legal_moves:
-            return False
-        # 1. Update board_state.
-        start_row,start_col = start_sq
-        target_row,target_col = target_sq
-        piece_moved = self.board_state[start_row][start_col]
-        piece_captured =  self.board_state[target_row][target_col]
-        self.board_state[target_row][target_col] = piece
-        self.board_state[start_row][start_col] = ".."
-        # 2. Update the move_log 
-        self.move_log.add_entry(start_sq,target_sq,piece_moved,piece_captured,piece)
-
-    '''
-        FLOW    |   Called by Manager 
-        Use:    |   Un-do's the latest move from the board_state
-        Calls:  |   1. move_log.process_undo()
-        Returns |   bool -> True if undo successful , False if undo fails(when no prior moves exist)
-        '''
-    def undo_move(self) -> bool:
-        # 1. Receive Relevent Info
-        output = self.move_log.process_undo()
-        # *** Check-01 ***
-        if not output:
-            return False
-        # 2. Initilize into variables
-        start_sq, end_sq, piece_moved, piece_captured, promoted_to =  output
-        start_row, start_col = start_sq
-        end_row, end_col = end_sq
-        # 3. Move the piece at 'end' back to 'start'
-        self.board_state[start_row][start_col] = piece_moved
-        self.board_state[end_row][end_col] = ".."
-        # 4. If it was a capture, then re-spawn the captured piece
-        if piece_captured != ".." :
-            self.board_state[end_row][end_col] = piece_captured
-        # 5. Update the kings position if changed
-        if "K" in piece_moved:
-            if "w" in piece_moved:
-                self.move_log.white_king = end_sq
-            else:
-                self.move_log.black_king = end_sq
-        # 6. NOTE: This is matter under thought. Its the manager's responsibility to update the 'white_to_move' bool now.abs
-        return True
-    
-    '''
-        FLOW    |   Called by Manager 
-        Use:    |   If a move was previously undone, then this re-do's it. 
-        Calls:  |   1. move_log.process_undo()
-        Returns |   bool -> True if redo successful , False if redo fails(when current board_state is the latest one)
-        '''
-    def redo_move(self) -> bool:
-        # 1. Receive Relevent Info
-        output = self.move_log.process_redo()
-        # *** Check-01 ***
-        if not output:
-            return False
-        # 2. Initilize into variables
-        start_sq, end_sq, piece_moved, piece_captured, promoted_to = output
-        start_row, start_col = start_sq
-        end_row, end_col = end_sq
-        # 3. Move the piece 
-        self.board_state[end_row][end_col] = promoted_to if promoted_to else piece_moved
-        self.board_state[start_row][start_col] = ".."
-        # 4. Update the kings position if changed
-        if "K" in piece_moved:
-            if "w" in piece_moved:
-                self.move_log.white_king = end_sq
-            else:
-                self.move_log.black_king = end_sq
-        # 5. NOTE: This is matter under thought. Its the manager's responsibility to update the 'white_to_move' bool now.abs
-        return True
-
-
-    # --- Helpers ---
+    # ---- Helpers ----
     def is_empty_square(self, target_sq: tuple[int,int]) -> bool:
         '''
         @param:  target_sq, The square on the board you want to check is empty or occupied by a piece.
@@ -275,10 +324,14 @@ class Move:
                 curr_y += dy
         return valid_moves
     #  
-    def pseudo_to_strict_legal(self, start_sq:tuple[int,int], white_to_move:bool) -> list[tuple[int,int]]:
+    def pseudo_to_strict_legal(self,
+        start_sq:tuple[int,int],
+        kings_positon:tuple[int,int],
+        white_to_move:bool,) -> list[tuple[int,int]]:
         '''
         @use:           takes a list of pseduo legal moves and edits the self.legal_moves into strictly legal moves from it
         @param:         start_sq:       square with the piece for which the legal moves are being search for 
+                        kings_positon:  If white_to_move is true then the white king's position, else the black's.
                         white_to_move:  A boolean representing if it is white's turn to move or not
         @flow:          called by get_move_suggestions()
         @calls:         1. move()   2. unmove()   3. king_in_check()
@@ -288,13 +341,18 @@ class Move:
         for target_sq in self.valid_moves:
             #  Make the move 
             captured = self.move(start_sq,target_sq)
+
+            # Determine the king's location for this simulation
+            piece_moved = self.board_state[target_sq[0]][target_sq[1]]
+            current_king_sq = target_sq if "K" in piece_moved else kings_positon
+            
             # Now check if the king is still is in check ? 
-            if self.king_in_check(white_to_move):
-                # Undo the move:
+            if self.king_in_check(white_to_move,current_king_sq): 
                 self.unmove(start_sq,target_sq, captured)
             else:
                 strictly_legal_moves.append(target_sq)
                 self.unmove(start_sq,target_sq, captured)
+
         self.strictly_legal_moves = strictly_legal_moves
         return strictly_legal_moves
     #
@@ -306,7 +364,6 @@ class Move:
         @note:      1. it is expected that after this function call its clean-up function un_move() is also called
                     2. to be noted that, this function does not update the move_log.
         @flow:      called by pseudo_to_strict_legal()
-        @calls:     1. move_log.update_kings_position()
         @returns:   piece_captured -> str.  The piece which was captured which is used by the cleanup(un-move) to put it back in board_state
         '''
         # 0. Make variables
@@ -317,8 +374,12 @@ class Move:
         # 1. Make move in game-state
         self.board_state[target_row][target_col] = piece_to_move
         self.board_state[start_row][start_col] = ".."
-        # 2. Update the respective kings position in the game-log
-        self.move_log.update_kings_position(target_sq, piece_to_move)
+        # 2. For En-pasant simulation
+        if piece_to_move[1] == "p" and start_col != target_col and piece_captured == "..":
+            piece_captured = self.board_state[start_row][target_col]
+            self.board_state[start_row][target_col] = ".."
+            return piece_captured + "_enpassant"
+        # 3. 
         return piece_captured
     #
     def unmove(self, start_sq:tuple[int,int], target_sq:tuple[int,int], piece_captured:str = ".."):
@@ -329,33 +390,36 @@ class Move:
         @note:      1. it is expected that after this function call its clean-up function un_move() is also called
                     2. to be noted that, this function does not update the move_log and therby is different form undo_move()
         @flow:      called by pseudo_to_strict_legal()
-        @calls:     1. move_log.update_kings_position()
         '''
         # 0. Make variables
         start_row, start_col = start_sq
         target_row,target_col = target_sq
         piece_to_move = self.board_state[target_row][target_col]
-        # 1. Make move in game-state
+        # 1. Check if the last move was an enpassant or not 
+        if "_enpassant" in piece_captured:
+            real_piece_captured = piece_captured.replace("_enpassant","")
+            self.board_state[start_row][target_col] = real_piece_captured
+            self.board_state[target_row][target_col] = ".."
+        # 2. If simple move
+        else:
+            self.board_state[target_row][target_col] = piece_captured
         self.board_state[start_row][start_col] = piece_to_move
-        self.board_state[target_row][target_col] = piece_captured
-        # 2. Update the respective kings position in the game-log
-        self.move_log.update_kings_position(start_sq, piece_to_move)
+
     #
-    def king_in_check(self, white_to_move: bool) -> None | bool:
+    def king_in_check(self, white_to_move: bool, kings_positon: tuple[int,int], last_move: tuple[int,int] | None = None) -> None | bool:
         '''
         @use:           verifies if the king is in check or not
         @param:         white_to_move:  A boolean representing if it is white's turn to move or not
+                        kings_positon:  If white_to_move is true then the white king's position, else the black's.
+                        last_move:      The last move's start and end tuple from the logs, for en-passant checking
         @flow:          called by:  pseudo_to_strict_legal()
         @calls:         1. generate_piece_valid_moves(),    2. get_creating_check_squares()
         @returns:       None,   if the king's position in the move_log_system class in uninitillized
                         True,   if king is in check, else   False
         '''
-        prefix = "b" if white_to_move else "w"
-        kings_sq = self.move_log.white_king if white_to_move else self.move_log.black_king
-        # *** Check-01 ***
-        if not kings_sq:
-            return 
         # Step-0
+        prefix = "b" if white_to_move else "w"
+        kings_sq = kings_positon
         row,col = kings_sq
         self.in_check_from.clear()
         #  Step-01   -> Knights
@@ -380,7 +444,7 @@ class Move:
         self.get_creating_check_squares(king_pieces,check)
         # Step-06   ->  Pawn
         check = prefix + "p"
-        pawn_pieces = self.generate_pawn_valid_moves(kings_sq, white_to_move)
+        pawn_pieces = self.generate_pawn_valid_moves(kings_sq, white_to_move,last_move)
         self.get_creating_check_squares(pawn_pieces,check)
         return len(self.in_check_from) > 0
     #
@@ -461,7 +525,7 @@ class Move:
         # print(f"Captures are: \n{captures_possible}" )
         return valid_moves
     # Pawn the actual 'King'
-    def generate_pawn_valid_moves(self, start_sq: tuple[int,int],white_to_move:bool) -> list[tuple[int,int]]:
+    def generate_pawn_valid_moves(self, start_sq: tuple[int,int],white_to_move:bool, last_move: tuple[int,int] | None = None) -> list[tuple[int,int]]:
         valid_moves = []
         capture_moves = []
         start_x, start_y = start_sq
@@ -489,9 +553,27 @@ class Move:
                         valid_moves.append(target_loc)
                         capture_moves.append(target_loc)
                     
-                    # Future spots for En Passant hooks can go right here!
+        # 3. En-passant 
+        l_move= last_move
+        if not last_move:   # if a last move is not passed i.e 1st move of the game
+            return valid_moves
+        last_start, last_end = last_move
+        last_start_x , last_start_y = last_start
+        last_end_x, last_end_y = last_end
+        last_direction = - direction
+        # Check-01
+        double_step = last_end_x == (last_start_x + 2*last_direction)
+        # Check-02
+        was_pawn = "p" in self.board_state[last_end_x][last_end_y] 
+        # Check-03
+        is_adjacent = (abs(last_start_y - start_y) == 1 ) and (last_end_x) == start_x
+        # 1. 
+        if was_pawn and double_step and is_adjacent:
+            allowed_move = (start_x + direction, last_end_y)
+            print(f"allowed-Move: {allowed_move}")
+            valid_moves.append(allowed_move)
         return valid_moves
-        
+
 
 '''
 Responsibilities:
@@ -511,25 +593,30 @@ class Move_log_entry:
     piece_moved:str                # The piece that moved from start to end
     captured   :str                # The piece previously at end_sq
     promoted_to:str = ""           # The piece the piece_moved got promoted into
+    en_passant:bool = False        # Was the last move an en-passant ? 
 class Move_log_system:
     def __init__(self):
         self.undo_stack = []       # Everytime a move is made, it is stored in this 
-        self.redo_stack = []       # After every undo the popped entry is pushed into here  
-        self.white_king = (7,4)    # For the king's safety function, we need to know the kings position at all time
-        self.black_king = (0,4)    # Remove this hard-codded values later on
+        self.redo_stack = []       # After every undo the popped entry is pushed into here      
 
     # To add the latest move to the log
-    def add_entry(self, start:tuple[int,int], end:tuple[int,int], moved:str, captured:str, promoted_to:str):
+    def add_entry(self, 
+        start:tuple[int,int], 
+        end:tuple[int,int], 
+        moved:str, 
+        captured:str, 
+        promoted_to:str, 
+        was_en_passant:bool = False):
         # Add the new entry in undo_stack
-        entry = Move_log_entry(start,end,moved,captured,promoted_to)
+        entry = Move_log_entry(start,end,moved,captured,promoted_to,was_en_passant)
         self.undo_stack.append(entry)
         # All new moves clear the redo_stack. [ Branching-Rule ]
         self.redo_stack.clear()
 
     # ---- Function to provide information for move_system(to update game_state) ----
     # Processes the undo request.
-    # Returns: (start_sq, end_sq,piece_moved, captured, promoted_to) OR None if stack is empty
-    def process_undo(self) -> tuple[tuple[int, int], tuple[int, int], str, str, str] | None:
+    # Returns: (start_sq, end_sq,piece_moved, captured, promoted_to, was_en_passant) OR None if stack is empty
+    def process_undo(self) -> tuple[tuple[int, int], tuple[int, int], str, str, str, bool] | None:
         # Check-01
         if not self.undo_stack:
             return None
@@ -538,7 +625,7 @@ class Move_log_system:
         # 2. Save it for future use
         self.redo_stack.append(entry)
         # 3. Return data
-        return (entry.start_sq, entry.end_sq, entry.piece_moved, entry.captured, entry.promoted_to)
+        return (entry.start_sq, entry.end_sq, entry.piece_moved, entry.captured, entry.promoted_to, entry.en_passant)
     # Process the redo request.
     # Returns: (start_sq, end_sq,piece_moved, captured, promoted_to) OR None if stack is empty
     def process_redo(self) -> tuple[tuple[int, int], tuple[int, int], str, str, str] | None:
@@ -549,14 +636,25 @@ class Move_log_system:
         # Push it back into the active history i.e self.undo_stack
         self.undo_stack.append(entry)
         # Return the data to update game-state
-        return (entry.start_sq, entry.end_sq, entry.piece_moved,entry.captured, entry.promoted_to)
-    # Stores the updated king's position
-    def update_kings_position(self, location:tuple[int,int],piece:str):
-        row,col = location
-        if "K" in piece:
-            if 'b' in piece:
-                self.black_king = location
-            elif 'w' in piece:
-                self.white_king = location
-
-    # ---- Helpers ----
+        return (entry.start_sq, entry.end_sq, entry.piece_moved,entry.captured, entry.promoted_to, entry.en_passant)
+    # Returns the data of the move at a specific index in logs
+    # Returns:  (start_sq, end_sq) OR None if stack is empty
+    def move_at_index(self,index):
+        if index >= len(self.undo_stack):
+            return None
+        move = self.undo_stack[index]
+        start = move.start_sq
+        end = move.end_sq
+        return (start,end)
+    # Processes if its on a en-passant possible row, and then returns last move if it is
+    # Returns:  (start_sq, end_sq) OR None if the piece is not at rows 4 or 5
+    def get_last_move(self, start_row):
+        if start_row not in (3, 4):
+            return None
+        last_index = len(self.undo_stack) - 1
+        return self.move_at_index(last_index)
+    #
+    def was_last_move_en_passant(self) -> bool:
+        if not self.undo_stack:
+            return False
+        return self.undo_stack[-1].en_passant
