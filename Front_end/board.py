@@ -108,7 +108,72 @@ class Board_visuals:
         text_surface = font.render(f"{winner} Wins!", True, pygame.Color("gold"))
         text_rect = text_surface.get_rect(center=(board_px // 2, board_px // 2))
         self.screen.blit(text_surface, text_rect)
-    
+    #  Dims the board and announces a stalemate
+    def draw_stalemate(self):
+        '''
+        @use:    Draws a dimmed board and shows the stalemate announcement in the center.
+        @param:  None
+        '''
+        board_px = self.sq_size * self.dimension
+
+        # 1. Dim the whole board first
+        overlay = pygame.Surface((board_px, board_px), pygame.SRCALPHA)
+        overlay.fill((0, 0, 0, 150))
+        self.screen.blit(overlay, (0, 0))
+
+        # 2. Render the text, centered on the board
+        font = pygame.font.SysFont("Arial", self.sq_size, bold=True)
+        text_surface = font.render("Stalemate!", True, pygame.Color("lightgray"))
+        
+        # text_surface.get_rect(center=(X, Y)) perfectly centers the bounding box
+        text_rect = text_surface.get_rect(center=(board_px // 2, board_px // 2))
+        self.screen.blit(text_surface, text_rect)
+    #  Dims the board and announces a Draw with the specific rule triggered
+    def draw_game_drawn(self, reason: int):
+        '''
+        @use:    Draws a dimmed board, showing "Draw" in large text and 
+                 the explanation below it in smaller text.
+        @param:  reason (int) 
+                 1 -> Insufficient Material
+                 2 -> 50 Moves Rule
+                 3 -> Repetition of moves
+        '''
+        board_px = self.sq_size * self.dimension
+
+        # 1. Dim the whole board first
+        overlay = pygame.Surface((board_px, board_px), pygame.SRCALPHA)
+        overlay.fill((0, 0, 0, 150))
+        self.screen.blit(overlay, (0, 0))
+
+        # 2. Map the integer parameter to the explanation string
+        if reason == 1:
+            explanation = "Insufficient Material"
+        elif reason == 2:
+            explanation = "50-Move Rule"
+        elif reason == 3:
+            explanation = "Repetition of Moves"
+        else:
+            explanation = "Unknown Reason"
+
+        # 3. Create fonts (Large for "Draw", half-size for the explanation)
+        main_font = pygame.font.SysFont("Arial", self.sq_size, bold=True)
+        sub_font = pygame.font.SysFont("Arial", self.sq_size // 2, bold=False)
+
+        # 4. Render the text surfaces
+        main_text_surface = main_font.render("Draw", True, pygame.Color("lightgray"))
+        sub_text_surface = sub_font.render(explanation, True, pygame.Color("lightgray"))
+        
+        # 5. Position the text dynamically
+        # Shift the main text UP by half a square, and the sub text DOWN by a quarter square
+        center_x = board_px // 2
+        center_y = board_px // 2
+        
+        main_rect = main_text_surface.get_rect(center=(center_x, center_y - (self.sq_size // 2)))
+        sub_rect = sub_text_surface.get_rect(center=(center_x, center_y + (self.sq_size // 4)))
+
+        # 6. Blit both text surfaces to the screen
+        self.screen.blit(main_text_surface, main_rect)
+        self.screen.blit(sub_text_surface, sub_rect)
     # General function, draws:  1. Board, 2. Pieces, 3. Suggestions
     def draw_game_state(self,game_state,suggestion: list[tuple[int,int]]):
         self.draw_board()

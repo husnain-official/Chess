@@ -250,6 +250,7 @@ class Engine:
         return False
     # To update the game_status
     def evaluate_game_status(self):
+        # Checkmate/Stalemate
         if not self.has_any_legal_moves():
             king_sq = self.current_kings_position()
             in_check = self.rules.king_in_check(self.white_to_move, king_sq)
@@ -257,6 +258,13 @@ class Engine:
                 self.game_status =  Game_status.BLACK_WINS if self.white_to_move else Game_status.WHITE_WINS
                 return self.game_status
             # Here other states will come later on, like Stale-Mate, Draw by insufficient/50
+            self.game_status = Game_status.STALEMATE
+            return self.game_status
+        # Draw by 50 moves
+        count = self.logs.moves_since_last_capture 
+        if count >= 100:
+            self.game_status = Game_status.DRAW_50_MOVE
+            return self.game_status
         self.game_status =  Game_status.ONGOING
         return self.game_status
     # To update the pieces which have moved i.e update the castling rights
@@ -715,6 +723,10 @@ class Move_validator:
                 [king_side_rights,queen_side_rights],       A tuple representing castling rights of both sides
         '''
     def is_castling_allowed(self, start_sq: tuple[int,int], white_to_move:bool) -> tuple[bool,bool] | None:
+        # *** Check-01 ***
+        home_sq = (7,4) if white_to_move else (0,4)
+        if start_sq != home_sq:
+            return None
         piece = self.board_state[start_sq[0]][start_sq[1]]
         king_side_rights = True
         queen_side_rights = True
@@ -820,7 +832,9 @@ class Move_log_system:
     def __init__(self):
         self.undo_stack = []       # Everytime a move is made, it is stored in this 
         self.redo_stack = []       # After every undo the popped entry is pushed into here   
-
+        #
+        self.moves_since_last_capture = 0           # Used for the 50 move rule
+        self.moves_since_last_capture_cache = 0     # Once above has been set to 0 and we undo, there is no history of its last value, this is its last value
     # To add the latest move to the log
     def add_entry(self, 
         start:tuple[int,int], 
@@ -836,6 +850,13 @@ class Move_log_system:
         self.undo_stack.append(entry)
         # All new moves clear the redo_stack. [ Branching-Rule ]
         self.redo_stack.clear()
+        # Check if a capture has been made or not
+        if moved[1] != "p":
+            if captured == "..":
+                self.moves_since_last_capture += 1 
+            else:
+                self.moves_since_last_capture_cache = self.moves_since_last_capture
+                self.moves_since_last_capture = 0 
 
     # ---- Function to provide information for move_system(to update game_state) ----
     # Processes the undo request.
@@ -848,7 +869,13 @@ class Move_log_system:
         entry = self.undo_stack.pop()
         # 2. Save it for future use
         self.redo_stack.append(entry)
-        # 3. Return data
+        # 3. Update the since_last_capture for if a capture was undone
+        if entry.piece_moved[1] != "p":
+            if entry.captured == "..":
+                self.moves_since_last_capture -= 1 
+            else:
+                self.moves_since_last_capture = self.moves_since_last_capture_cache
+        # 4. Return data
         return (entry.start_sq, entry.end_sq, entry.piece_moved, entry.captured, entry.promoted_to, entry.en_passant,entry.revoked_rights,entry.castled)
     # Process the redo request.
     # Returns: (start_sq, end_sq,piece_moved, captured, promoted_to) OR None if stack is empty
@@ -859,6 +886,13 @@ class Move_log_system:
         entry = self.redo_stack.pop()
         # Push it back into the active history i.e self.undo_stack
         self.undo_stack.append(entry)
+        #
+        if entry.piece_moved[1] != "p":
+            if entry.piece_captured == "..":
+                self.moves_since_last_capture += 1
+            else:
+                self.moves_since_last_capture_cache = self.moves_since_last_capture
+                self.moves_since_last_capture = 0 
         # Return the data to update game-state
         return (entry.start_sq, entry.end_sq, entry.piece_moved,entry.captured, entry.promoted_to, entry.en_passant, entry.revoked_rights,entry.castled)
     # Returns the data of the move at a specific index in logs

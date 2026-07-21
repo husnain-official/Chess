@@ -60,12 +60,24 @@ def main():
         game_status = manager.engine.game_status
         if manager.system_state == "PROMOTION":
             manager.game_UI.draw_promotion_pieces(manager.to_overlap,manager.pieces,location)
-        if  game_status == manager.engine.game_status.WHITE_WINS:
+        elif  game_status == manager.engine.game_status.WHITE_WINS:
             king_sq = manager.engine.black_king
             manager.game_UI.draw_checkmate(king_sq,manager.engine.white_to_move)
-        if game_status == manager.engine.game_status.BLACK_WINS:
+        elif game_status == manager.engine.game_status.BLACK_WINS:
             king_sq = manager.engine.white_king
             manager.game_UI.draw_checkmate(king_sq,manager.engine.white_to_move)
+        elif game_status == manager.engine.game_status.STALEMATE:
+            manager.game_UI.draw_stalemate()
+        elif game_status == manager.engine.game_status.DRAW_INSUFFICIENT_MATERIAL:
+            draw_option = 1
+            manager.game_UI.draw_game_drawn(draw_option)
+        elif game_status == manager.engine.game_status.DRAW_50_MOVE:
+            draw_option = 2
+            manager.game_UI.draw_game_drawn(draw_option)
+        elif game_status == manager.engine.game_status.DRAW_BY_REPETITION:
+            draw_option = 3
+            manager.game_UI.draw_game_drawn(draw_option)
+            
     
         pygame.display.flip() 
 
@@ -121,7 +133,12 @@ class Game_manager:
         #   Alt     |   A valid piece is selected, so generate and draw suggestions
             else:
                 kings_positon = self.engine.current_kings_position()
-                self.suggestions = self.engine.rules.get_move_suggestions(self.sq_selected,kings_positon,self.engine.white_to_move,False,True)
+                # For castling suggestion
+                if self.engine.white_to_move:
+                    check_castling = self.engine.white_king_side_rights or self.engine.white_queen_side_rights
+                else:
+                    check_castling = self.engine.black_king_side_rights or self.engine.black_queen_side_rights
+                self.suggestions = self.engine.rules.get_move_suggestions(self.sq_selected,kings_positon,self.engine.white_to_move,False,check_castling)
                 print(self.clicks_history)
                 print(f"Legal: {self.engine.rules.strictly_legal_moves}")
         
