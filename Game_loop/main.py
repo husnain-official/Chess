@@ -121,7 +121,7 @@ class Game_manager:
         #   Alt     |   A valid piece is selected, so generate and draw suggestions
             else:
                 kings_positon = self.engine.current_kings_position()
-                self.suggestions = self.engine.rules.get_move_suggestions(self.sq_selected,kings_positon,self.engine.white_to_move,)
+                self.suggestions = self.engine.rules.get_move_suggestions(self.sq_selected,kings_positon,self.engine.white_to_move,False,True)
                 print(self.clicks_history)
                 print(f"Legal: {self.engine.rules.strictly_legal_moves}")
         
