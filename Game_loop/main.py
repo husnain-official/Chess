@@ -5,7 +5,9 @@ from Front_end.board import Board_visuals
 
 
 # 1. Initillization
-screen_wirdth = screen_height = 512         # Can be increased, but images resolution must be increased then as well 
+screen_eval_bar_wirdth = 15                 # Can be increased, but images resolution must be increased then as well 
+screen_height = 512 
+screen_wirdth = screen_height + screen_eval_bar_wirdth 
 dimensions = 8                              # Board is 8x8 squares
 square_size = screen_height // 8
 images = {}                                 # To store the images of pieces

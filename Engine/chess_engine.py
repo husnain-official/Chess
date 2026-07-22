@@ -11,6 +11,11 @@ CASTLE_ROOK_SQUARES = {
     "wK": ((7,7),(7,5)), "wQ": ((7,0),(7,3)),
     "bK": ((0,7),(0,5)), "bQ": ((0,0),(0,3)),
     }
+PIECE_WEIGHTS = {
+    "Q": 900, "R": 500, 
+    "B": 300, "N": 300, 
+    "p": 100
+}
 class Engine:
     def __init__(self):
         self.game_state = [
@@ -32,6 +37,10 @@ class Engine:
         self.white_queen_side_rights = True
         self.black_king_side_rights = True
         self.black_queen_side_rights = True
+        # evaluation
+        self.starting_material = 3900
+        self.white_material = 3900
+        self.black_material = 3900
         # sub-systems
         self.logs = Move_log_system()
         self.rules = Move_validator(self.game_state, self.logs) # move_system is a part of Engine
@@ -109,6 +118,9 @@ class Engine:
             setattr(self, right + "_rights", False)
         self.update_kings_position(target_sq,piece_to_move)
         self.logs.add_entry(start_sq,target_sq,piece_to_move,piece_captured,"", en_passant, revoked,castled)
+
+        # 3. update the material score
+        self.update_material(piece_captured)
         # NOTE: Updating white_to_move is solely the Engine's responsibility
         self.white_to_move = not(self.white_to_move)  # will change only at the end
         return True
@@ -135,7 +147,9 @@ class Engine:
         self.game_state[start_row][start_col] = ".."
         # 2. Update the move_log 
         self.logs.add_entry(start_sq,target_sq,piece_moved,piece_captured,piece)
-        # 3. NOTE: Updating white_to_move is solely the Engine's responsibility
+        # 3. update the material score
+        self.update_material(piece,True)
+        # 4. NOTE: Updating white_to_move is solely the Engine's responsibility
         self.white_to_move = not(self.white_to_move)  # will change only at the end
 
     '''
@@ -177,7 +191,9 @@ class Engine:
                 self.white_king = end_sq
             else:
                 self.black_king = end_sq
-        # 8. NOTE: Updating white_to_move is solely the Engine's responsibility
+        # 8. update the material score
+        self.update_material(piece_captured,True)
+        # 9. NOTE: Updating white_to_move is solely the Engine's responsibility
         self.white_to_move = not(self.white_to_move)  # will change only at the end
         return True
 
@@ -216,7 +232,9 @@ class Engine:
                 self.white_king = end_sq
             else:
                 self.black_king = end_sq
-        # 7. NOTE: Updating white_to_move is solely the Engine's responsibility
+        # 7. update the material score
+        self.update_material(piece_captured)
+        # 8. NOTE: Updating white_to_move is solely the Engine's responsibility
         self.white_to_move = not(self.white_to_move)  # will change only at the end
         return True
 
@@ -291,6 +309,35 @@ class Engine:
         if piece_captured == "bR" and target_sq == (0,0): revoked.append("black_queen_side")
         # Return
         return tuple(r for r in revoked if getattr(self, r + "_rights"))  # only ones still True
+    # To update the material/score as game continues
+    def update_material(self,piece:str, promotion_or_undo:bool=False):
+        '''
+        @param:         piece:      piece_captured for normal captures
+                                    piece_promoted_to for promotions
+                        promotion:  True, if this move is a promotion or a undo, else False
+        '''
+        if piece == "..":
+            return
+        piece = piece[1]
+        material_value = PIECE_WEIGHTS[piece]
+        #   1. If its a promotion or a undo
+        if promotion_or_undo:
+            if self.white_to_move:
+                self.white_material += material_value
+            else:
+                self.black_material += material_value
+            color = "white" if self.white_to_move else "Black"
+            print(f"Gained by {color}: {piece}:{material_value}")
+            return
+        
+        #   2. If its a normal capture
+        if self.white_to_move:
+            self.black_material -= material_value
+        else:
+            self.white_material -= material_value
+        color = "Black" if self.white_to_move else "White"
+        print(f"Lost by {color}: {piece}:{material_value}")
+
 '''
 Responsibilities:
 1. Move pieces in memory    
@@ -888,7 +935,7 @@ class Move_log_system:
         self.undo_stack.append(entry)
         #
         if entry.piece_moved[1] != "p":
-            if entry.piece_captured == "..":
+            if entry.captured == "..":
                 self.moves_since_last_capture += 1
             else:
                 self.moves_since_last_capture_cache = self.moves_since_last_capture
