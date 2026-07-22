@@ -7,15 +7,37 @@ class Game_status(Enum):
     DRAW_BY_REPETITION = auto() 
     DRAW_50_MOVE = auto()
     DRAW_INSUFFICIENT_MATERIAL = auto()
+
+from dataclasses import  dataclass
+@dataclass
+class Move:
+    """
+    @class Move
+    @brief Represents a single chess move and its associated metadata.
+    """
+    # Required Fi2lds 
+    start_sq:       tuple[int,int]
+    piece_moved:    str
+    # Optional positional fields
+    end_sq:         tuple[int,int] | None = None
+    piece_captured: str = ".."
+    # Flags and defaults
+    is_enpassant:   bool = False      
+    promoted_to:    str = ".."        
+    castle_side:    str | None = None
+
+# ----------------------------------------  Data-Tables  ----------------------------------------
 CASTLE_ROOK_SQUARES = {
     "wK": ((7,7),(7,5)), "wQ": ((7,0),(7,3)),
     "bK": ((0,7),(0,5)), "bQ": ((0,0),(0,3)),
     }
 PIECE_WEIGHTS = {
-    "Q": 900, "R": 500, 
-    "B": 300, "N": 300, 
-    "p": 100
+    "Q": 900, "R": 500, "B": 300,
+    "N": 300, "p": 100
 }
+
+# ----------------------------------------  Logic  ----------------------------------------
+
 class Engine:
     def __init__(self):
         self.game_state = [
@@ -367,8 +389,10 @@ class Move_validator:
         kings_positon:tuple[int,int],
         white_to_move:bool,
         stop_early: bool = False,
-        check_castling=False) -> list[tuple[int,int]]:
-        moves = [] 
+        check_castling=False,
+        end_sq:tuple[int,int]=()) -> list[Move]:
+
+        moves:list[Move] = []
         piece = self.get_selected_piece(start_sq) 
         if piece == "..":
             return []
@@ -385,7 +409,7 @@ class Move_validator:
             moves = self.generate_king_valid_moves(start_sq, white_to_move,check_castling)
         elif piece_type == "p":
             # For-En-passant logic first we call the last move's data here and pass it to generate_pawn_moves()
-            last_move = self.move_log.get_last_move(start_sq[0])
+            last_move = self.move_log.get_last_move_for_enpassant(start_sq[0])
             moves = self.generate_pawn_valid_moves(start_sq, white_to_move, last_move)
         self.valid_moves = moves
         legal_moves = self.pseudo_to_strict_legal(start_sq,kings_positon,white_to_move,stop_early)
@@ -455,33 +479,43 @@ class Move_validator:
     def get_sliding_moves(self, 
         start_sq:    tuple[int,int], 
         directions:  list[tuple[int,int]], 
-        white_to_move:bool) -> list[tuple[int,int]]:
-        '''
-        @use:       To get a list of pseudo valid moves of sliding pieces(Queen, Rook, Bishop)
-        @param:     start_sq,       square where the piece to be moved is
-                    directions,     direction-vectors according to which the selected piece moves
-                    white_to_move,  A boolean representing if it is white's turn to move or not
-        @return:    A list of pseudo-valid moves which that piece can take, king's safety is not confirmed
-        '''
-        # NOTE: comment captures_possible until it is decided to create their seperate visual on the board from legal_moves
+        white_to_move:bool) -> list[Move]:
+        """
+        @brief Generates pseudo-legal moves for sliding pieces (Queen, Rook, Bishop) along given vectors.
+        
+        @param start_sq       The (x, y) coordinates of the moving piece.
+        @param directions     A list of (dx, dy) directional vectors the piece can travel along.
+        @param white_to_move  True if it is White's turn, False otherwise.
+        
+        @return A list of Move objects representing pseudo-legal moves (king safety ignored).
+
+        @calls 
+        - self.get_selected_piece()
+        - self.is_empty_square()
+        - self.is_enemy_piece()
+        """
         # Declare variables
-        valid_moves = []
-        # captures_possible = []
+        valid_moves: list[Move] = []
         start_x, start_y = start_sq
+        piece_moving = self.get_selected_piece(start_sq)
         # For all directions 
         for dx, dy in directions:
             curr_x = dx + start_x
             curr_y = dy + start_y
-            # Stopping condition
+            # Slide in the current direction until hitting the edge of the board
             while 0 <= curr_x < 8 and 0 <= curr_y < 8:
                 loc = (curr_x,curr_y) 
-                if self.is_empty_square(loc):      # if empty Squares
-                    valid_moves.append(loc)
-                else:                               # if a piece(our/enemy)
+                if self.is_empty_square(loc):       
+                    # Square is empty: Add move and continue sliding
+                    valid_moves.append(Move(start_sq=start_sq, end_sq=loc, piece_moved=piece_moving))
+                else:                               
+                    # Square is occupied: Check if it's an enemy piece
                     if self.is_enemy_piece(loc,white_to_move):      # if a piece(enemy)
-                        valid_moves.append(loc)
-                        # captures_possible.append(loc)
+                        captured_piece = self.get_selected_piece(loc)
+                        valid_moves.append(Move(start_sq=start_sq, end_sq=loc, piece_moved=piece_moving, piece_captured=captured_piece))
+                    # Break the while loop; a piece blocks further sliding in this direction
                     break
+                # Move to the next square in this vector
                 curr_x += dx
                 curr_y += dy
         return valid_moves
@@ -490,6 +524,7 @@ class Move_validator:
         start_sq:tuple[int,int],
         kings_positon:tuple[int,int],
         white_to_move:bool,
+        pseudo_valid_moves:list[Move] =[],
         stop_early: bool = False) -> list[tuple[int,int]]:
         '''
         @use:           takes a list of pseduo legal moves and edits the self.legal_moves into strictly legal moves from it
@@ -500,7 +535,7 @@ class Move_validator:
         @calls:         1. move()   2. unmove()   3. king_in_check()
         @return         a list of valid_squares, which are fully legal
         '''
-        strictly_legal_moves = []
+        strictly_legal_moves:list[Move] = []
         for target_sq in self.valid_moves:
             #  Make the move 
             captured = self.move(start_sq,target_sq)
@@ -646,95 +681,200 @@ class Move_validator:
 
     # --- Pseudo-valid moves generation ---
     # Rook the TANK
-    def generate_rook_valid_moves(self, start_sq: tuple[int,int], white_to_move:bool) -> list[tuple[int,int]]:
+    def generate_rook_valid_moves(self, start_sq: tuple[int,int], white_to_move:bool) -> list[Move]:
+        """
+        @brief Calculates all pseudo-legal orthogonal moves for a rook.
+    
+        @details Rooks can slide any number of unobstructed squares horizontally or vertically. 
+                 This method sets the 4 orthogonal directional vectors (up, down, left, right) 
+                 and delegates the ray-casting logic to a shared sliding helper.
+             
+        @param start_sq Tuple (x, y) representing the rook's current square.
+        @param white_to_move True if it is White's turn, False for Black.
+    
+        @return A list of Move objects for all valid rook slides and captures.
+    
+        @calls self.get_sliding_moves
+        """
         directions = [(1,0),(-1,0),(0,1),(0,-1)]
         valid_moves  = self.get_sliding_moves(start_sq, directions,white_to_move)
-        # captures_possible = []
         return valid_moves
     # Bishop the GOAT
-    def generate_bishop_valid_moves(self, start_sq: tuple[int,int],white_to_move:bool) -> list[tuple[int,int]]:
+    def generate_bishop_valid_moves(self, start_sq: tuple[int,int],white_to_move:bool) -> list[Move]:
+        """
+        @brief Calculates all pseudo-legal diagonal moves for a bishop.
+    
+        @details Bishops can slide any number of unobstructed squares diagonally. 
+                 This method defines the 4 diagonal vectors and delegates the 
+                 ray-casting and collision detection to the sliding piece helper.
+             
+        @param start_sq Tuple (x, y) representing the bishop's current square.
+        @param white_to_move True if it is White's turn, False for Black.
+    
+        @return A list of Move objects for all valid bishop slides and captures.
+    
+        @calls self.get_sliding_moves
+        """
         directions = [(1,1),(-1,-1),(1,-1),(-1,1)]
         valid_moves  = self.get_sliding_moves(start_sq, directions,white_to_move)
-        # captures_possible = []
         return valid_moves
     # Knight the Trickster
-    def generate_knight_valid_moves(self, start_sq: tuple[int,int],white_to_move:bool) -> list[tuple[int,int]]:
+    def generate_knight_valid_moves(self, start_sq: tuple[int,int],white_to_move:bool) -> list[Move]:
+        """
+        @brief Calculates all pseudo-legal moves for a knight at a given square.
+    
+        @details Checks all 8 possible "L-shaped" jump directions. A move is added 
+                to the valid list if the destination falls within board limits (0-7) 
+                and the target square is either empty or occupied by an enemy piece.
+             
+        @param start_sq Tuple (x, y) representing the knight's current square.
+        @param white_to_move True if it is White's turn, False for Black.
+    
+        @return A list of Move objects containing metadata for all valid knight jumps (king safety ignored).
+    
+        @calls self.get_selected_piece
+        @calls self.is_empty_square
+        @calls self.is_enemy_piece
+        @calls Move.__init__ (DataClass constructor)
+        """
         moves = [(2,1),(2,-1),(-2,-1),(-2,1),(1,2),(1,-2),(-1,-2),(-1,2)]
         start_x, start_y = start_sq
-        valid_moves = []
-        captures_possible = []
+        valid_moves:list[Move]= []
+        piece_moving = self.get_selected_piece(start_sq)
         for mx,my in moves:
             curr_x = start_x + mx
             curr_y = start_y + my
             if 0 <= curr_x < 8 and 0 <= curr_y < 8:
                 loc = (curr_x,curr_y)
                 if self.is_empty_square(loc):
-                    valid_moves.append(loc)
+                    valid_moves.append(Move(start_sq=start_sq, end_sq=loc, piece_moved=piece_moving))
                 else:
                     if self.is_enemy_piece(loc,white_to_move):
-                        valid_moves.append(loc)
-                        captures_possible.append(loc)
-        # print(f"Valid moves are: \n{valid_moves}" )
-        # print(f"Captures are: \n{captures_possible}" )
+                        captured_piece = self.get_selected_piece(loc)
+                        valid_moves.append(Move(start_sq=start_sq, end_sq=loc, piece_moved=piece_moving, piece_captured=captured_piece))
         return valid_moves
     # Queen the MVP
-    def generate_queen_valid_moves(self, start_sq: tuple[int,int],white_to_move:bool) -> list[tuple[int,int]]:
-            # captures_possible = []  # if in future, both are to be returned as tuple then this will be used 
-            rook_moves = self.generate_rook_valid_moves(start_sq, white_to_move)
-            bishop_moves = self.generate_bishop_valid_moves(start_sq, white_to_move)
-            return rook_moves + bishop_moves
+    def generate_queen_valid_moves(self, start_sq: tuple[int,int],white_to_move:bool) -> list[Move]:
+        """
+        @brief Calculates all pseudo-legal moves for a queen.
+    
+        @details The queen's movement is a union of a rook's orthogonal moves and 
+                 a bishop's diagonal moves. This method leverages those existing 
+                 generators and concatenates their results.
+             
+        @param start_sq Tuple (x, y) representing the queen's current square.
+        @param white_to_move True if it is White's turn, False for Black.
+    
+        @return A list of Move objects containing all valid orthogonal and diagonal moves.
+    
+        @calls self.generate_rook_valid_moves
+        @calls self.generate_bishop_valid_moves
+        """
+        rook_moves = self.generate_rook_valid_moves(start_sq, white_to_move)
+        bishop_moves = self.generate_bishop_valid_moves(start_sq, white_to_move)
+        return rook_moves + bishop_moves
     # King (idk, no opinion here)
-    def generate_king_valid_moves(self, start_sq: tuple[int,int],white_to_move:bool,check_castling=False) -> list[tuple[int,int]]:
-        valid_moves = []
-        captures_possible = []
+    def generate_king_valid_moves(self, start_sq: tuple[int,int],white_to_move:bool,check_castling=False) -> list[Move]:
+        """
+        @brief Calculates all pseudo-legal moves for the King, including castling.
+    
+        @details Evaluates the 8 adjacent squares for standard movement and captures. 
+                 If check_castling is True, it also verifies castling rights. 
+                 (Note: check_castling defaults to False to prevent infinite recursion 
+                 when checking if enemy pieces attack castling squares).
+             
+        @param start_sq Tuple (x, y) representing the king's current square.
+        @param white_to_move True if it is White's turn, False for Black.
+        @param check_castling Boolean flag allowing the generation of castling moves.
+    
+        @return A list of Move objects containing all valid king steps and castling moves.
+    
+        @calls self.get_selected_piece
+        @calls self.is_empty_square
+        @calls self.is_enemy_piece
+        @calls self.is_castling_allowed
+        @calls Move.__init__ (DataClass constructor)
+        """
+        valid_moves:list[Move] = []
+        # 8 directional offsets (orthogonal + diagonal)
         moves = [(-1,0),(1,0),(0,1),(0,-1),(-1,1),(1,-1),(-1,-1),(1,1)]
         start_x, start_y = start_sq
+        piece_moving = self.get_selected_piece(start_sq)
+        # 1. Standard King Moves
         for mx,my in moves:
             curr_x = start_x + mx        
             curr_y = start_y + my
+            # Ensure the evaluated square is within board bounds
             if 0 <= curr_x < 8 and 0 <= curr_y < 8:
                 loc = (curr_x,curr_y)
-                # Create a function here that will check if 'loc' is in the path of any of the enemy's piece if yes
-                # then skip that iteration
                 if self.is_empty_square(loc):
-                    valid_moves.append(loc)
+                    valid_moves.append(Move(start_sq=start_sq, end_sq=loc, piece_moved=piece_moving))
                 else:
                     if self.is_enemy_piece(loc,white_to_move):
-                        valid_moves.append(loc)
-                        captures_possible.append(loc)
-        # Castling-Logic
+                        captured_piece = self.get_selected_piece(loc)
+                        valid_moves.append(Move(start_sq=start_sq, end_sq=loc, piece_moved=piece_moving, piece_captured=captured_piece))
+        # 2. Castling-Logic
         if check_castling:
             rights = self.is_castling_allowed(start_sq,white_to_move)
             if rights:
                 king_side, queen_side = rights
                 if king_side:
-                    # king_side is always (row,col+1)   ->  col+2
-                    valid_moves.append((start_x, start_y+2))
+                    # king_side is always (row, col+2)
+                    castle_side = piece_moving[0] + "K"
+                    valid_moves.append(Move(start_sq=start_sq, end_sq=(start_x,start_y+2), piece_moved=piece_moving, castle_side=castle_side))
                 if queen_side:
-                    # queen_side is always (row,col-1)  ->  col-2
-                    valid_moves.append((start_x, start_y-2))
-        # print(f"Valid moves are: \n{valid_moves}" )
-        # print(f"Captures are: \n{captures_possible}" )
+                    # queen_side is always (row, col-2)
+                    castle_side = piece_moving[0] + "Q"
+                    valid_moves.append(Move(start_sq=start_sq, end_sq=(start_x,start_y-2), piece_moved=piece_moving, castle_side=castle_side)) 
         return valid_moves
     # Pawn the actual 'King'
-    def generate_pawn_valid_moves(self, start_sq: tuple[int,int],white_to_move:bool, last_move: tuple[int,int] | None = None) -> list[tuple[int,int]]:
-        valid_moves = []
-        capture_moves = []
+    def generate_pawn_valid_moves(self, start_sq: tuple[int,int],white_to_move:bool, last_move: Move | None = None) -> list[Move]:
+        """
+        @brief Calculates all pseudo-legal moves for a pawn, including promotions.
+    
+        @details Handles single square advances, initial double square advances, 
+                 standard diagonal captures, en-passant captures, and handles 
+                 under-promotions (Queen, Rook, Bishop, Knight) upon reaching 
+                 the 0th or 7th rank.
+             
+        @param start_sq Tuple (x, y) representing the pawn's current square.
+        @param white_to_move True if it is White's turn, False for Black.
+        @param last_move The previous Move object played in the game, required for en-passant evaluation.
+    
+        @return A list of Move objects containing all valid pawn moves.
+    
+        @calls self.get_selected_piece
+        @calls self.is_empty_square
+        @calls self.is_enemy_piece
+        @calls Move.__init__ (DataClass constructor)
+        """
+        valid_moves:list[Move] = []
         start_x, start_y = start_sq
-        # Variables for white and black turns
+        # Variables for white and black promotion options
+        piece_moving = self.get_selected_piece(start_sq)
+        if white_to_move:
+            promotion_pieces = ["wQ","wR","wB","wN"]
+        else:
+            promotion_pieces = ["bQ","bR","bB","bN"]
+        # Variables for white and black directional routing
         direction = -1 if white_to_move else 1
         starting_point = 6 if white_to_move else 1
-        # 1. Take the pawn one up/down
+        # 1. Standard Forward Pushes
         one_step = (start_x + direction, start_y)
         if 0 <= one_step[0] <= 7:
             if self.is_empty_square(one_step):
-                valid_moves.append(one_step)
-                # Now the Second step
+                # 1.1 Promotion-Logic (Forward Push)
+                if one_step[0] == 7 or one_step[0] == 0:
+                    for piece in promotion_pieces:
+                        valid_moves.append(Move(start_sq=start_sq, end_sq=one_step, piece_moved=piece_moving, promoted_to=piece))
+                else:
+                    valid_moves.append(Move(start_sq=start_sq, end_sq=one_step, piece_moved=piece_moving))
+                # 1.2. Double Step Forward (Only valid if the single step is also empty)
                 two_step = (start_x + direction*2, start_y)
                 if start_x == starting_point and self.is_empty_square(two_step):
-                    valid_moves.append(two_step)
+                    valid_moves.append(Move(start_sq=start_sq, end_sq=two_step, piece_moved=piece_moving))
 
-        # 2. Now the diagonals
+        # 2. Diagonal Captures
         capture_files = [start_y-1, start_y+1]
         target_x = start_x + direction
         if 0 <= target_x <= 7:
@@ -742,29 +882,33 @@ class Move_validator:
                 if 0 <= target_y <= 7:
                     if self.is_enemy_piece((target_x,target_y),white_to_move):
                         target_loc = (target_x, target_y)
-                        valid_moves.append(target_loc)
-                        capture_moves.append(target_loc)
-                    
-        # 3. En-passant 
-        l_move= last_move
+                        captured_piece = self.get_selected_piece(target_loc)
+
+                        # 2.1 Promotion-Logic (Diagonal Capture)
+                        if target_x == 7 or target_x == 0:
+                            for piece in promotion_pieces:
+                                valid_moves.append(Move(start_sq=start_sq, end_sq=target_loc, piece_moved=piece_moving, piece_captured=captured_piece,promoted_to=piece))
+                        else:
+                            valid_moves.append(Move(start_sq=start_sq, end_sq=target_loc, piece_moved=piece_moving, piece_captured=captured_piece))
+
+        # 3. En-passant Logic 
         if not last_move:   # if a last move is not passed i.e 1st move of the game
             return valid_moves
-        last_start, last_end = last_move
-        last_start_x , last_start_y = last_start
-        last_end_x, last_end_y = last_end
+        last_start_x , last_start_y = last_move.start_sq
+        last_end_x, last_end_y = last_move.end_sq
         last_direction = - direction
-        # Check-01
+        # Check-01  Did the last move advance two squares?
         double_step = last_end_x == (last_start_x + 2*last_direction)
-        # Check-02
-        was_pawn = "p" in self.board_state[last_end_x][last_end_y] 
-        # Check-03
-        is_adjacent = (abs(last_start_y - start_y) == 1 ) and (last_end_x) == start_x
-        # 1. 
+        # Check-02  Was the last piece moved a pawn?
+        was_pawn = last_move.piece_moved[1] == "p"
+        # Check-03  Is that pawn currently sitting immediately adjacent to our pawn?
+        is_adjacent = (abs(last_start_y - start_y) == 1 ) and (last_end_x == start_x)
+        # 4.2. 
         if was_pawn and double_step and is_adjacent:
-            allowed_move = (start_x + direction, last_end_y)
-            print(f"allowed-Move: {allowed_move}")
-            valid_moves.append(allowed_move)
+            allowed_end = (start_x + direction, last_end_y)
+            valid_moves.append(Move(start_sq=start_sq, end_sq=allowed_end, piece_moved=piece_moving, piece_captured=last_move.piece_moved, is_enpassant=True))
         return valid_moves
+   
     '''
     @return:    None,                                       If the king is currently in check.
                 [king_side_rights,queen_side_rights],       A tuple representing castling rights of both sides
@@ -953,7 +1097,7 @@ class Move_log_system:
         return (start,end)
     # Processes if its on a en-passant possible row, and then returns last move if it is
     # Returns:  (start_sq, end_sq) OR None if the piece is not at rows 4 or 5
-    def get_last_move(self, start_row):
+    def get_last_move_for_enpassant(self, start_row):
         if start_row not in (3, 4):
             return None
         last_index = len(self.undo_stack) - 1
