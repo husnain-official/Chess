@@ -15,15 +15,15 @@ class Move:
     @class Move
     @brief Represents a single chess move and its associated metadata.
     """
-    # Required Fi2lds 
+    # Required Fields 
     start_sq:       tuple[int,int]
     piece_moved:    str
     # Optional positional fields
     end_sq:         tuple[int,int] | None = None
-    piece_captured: str = ".."
+    piece_captured: str | None = None 
     # Flags and defaults
     is_enpassant:   bool = False      
-    promoted_to:    str = ".."        
+    promoted_to:    str | None = None      
     castle_side:    str | None = None
 
 # ----------------------------------------  Data-Tables  ----------------------------------------
@@ -40,16 +40,6 @@ PIECE_WEIGHTS = {
 
 class Engine:
     def __init__(self):
-        self.game_state = [
-            ["bR","bN","bB","bQ","bK","bB","bN","bR"],
-            ["bp","bp","bp","bp","bp","bp","bp","bp"],
-            ["..","..","..","..","..","..","..",".."],
-            ["..","..","..","..","..","..","..",".."],
-            ["..","..","..","..","..","..","..",".."],
-            ["..","..","..","..","..","..","..",".."],
-            ["wp","wp","wp","wp","wp","wp","wp","wp"],
-            ["wR","wN","wB","wQ","wK","wB","wN","wR"]
-        ]
         self.game_status = Game_status.ONGOING
         self.white_to_move = True
         # for Move_validator usage:
@@ -64,8 +54,9 @@ class Engine:
         self.white_material = 3900
         self.black_material = 3900
         # sub-systems
+        self.board_state = Game_board()
         self.logs = Move_log_system()
-        self.rules = Move_validator(self.game_state, self.logs) # move_system is a part of Engine
+        self.rules = Move_validator(self.board_state, self.logs) # move_system is a part of Engine
 
     # ---- Updating-The-Board-State ----
     '''
@@ -370,33 +361,51 @@ Notes:
 - The co-ordinates for the game_state uses format: x -> row, y -> col   |   eg: [2][0] means 3rd row, 1st column
 '''
 class Move_validator:
-    def __init__(self, board_state: list[list[str]], move_log):
-        self.board_state = board_state      # pieces in memory
+    def __init__(self, board_state:'Game_board', move_log):
+        self.board_state = board_state      # The board-mutation-system's instance.
+        self.move_log = move_log            # The log-management-system's instance.
         self.valid_moves = []               # pseudo legal, may ignore king's safety.
-        self.strictly_legal_moves = []      # legal-moves, all rules followed
-        self.captures_possible = []         # Enemy's piece under attack
-        self.move_log = move_log            # The log-management-system's instance
-        self.in_check_from = []             # Pieces from which king is in direct attack        
+        self.strictly_legal_moves = []      # legal-moves, all rules followed.
+        
     # ---- Called by Game-manager ----
-    '''
-        FLOW:   |   Called by: 1. Manager,  2. confirm_move()
-        Use:    |   Receives start_sq, identifies piece, generates pseudo valid moves, narrows down and returns fully legal moves 
-        Calls:  |   1. generate_piece_valid_moves(),  2. pseudo_to_strict_legal()
-        Returns |   bool -> True if move made successfully, False if move failed.
-        '''
     def get_move_suggestions(self,
         start_sq: tuple[int,int],
-        kings_positon:tuple[int,int],
+        kings_position:tuple[int,int],
         white_to_move:bool,
         stop_early: bool = False,
-        check_castling=False,
-        end_sq:tuple[int,int]=()) -> list[Move]:
-
+        check_castling:bool=False) -> list[Move]:
+        """
+        @brief Master routing function to generate all strictly legal moves for a selected piece.
+    
+        @details Identifies the piece at the starting square, delegates pseudo-legal 
+                 move generation to the appropriate piece-specific method, handles 
+                 special external state requirements (like fetching the last move for 
+                 en-passant), and finally filters the results to ensure King safety.
+             
+        @param start_sq Tuple (x, y) representing the square of the piece to move.
+        @param kings_position Tuple (x, y) representing the current player's King.
+        @param white_to_move True if evaluating White's moves, False for Black.
+        @param stop_early Boolean to short-circuit validation (useful for checkmate detection).
+        @param check_castling Boolean flag to enable castling verification for the King.
+    
+        @return A list of strictly legal Move objects.
+    
+        @calls self.board_state.get_selected_piece
+        @calls self.generate_rook_valid_moves
+        @calls self.generate_bishop_valid_moves
+        @calls self.generate_knight_valid_moves
+        @calls self.generate_queen_valid_moves
+        @calls self.generate_king_valid_moves
+        @calls self.move_log.get_last_move_for_enpassant
+        @calls self.generate_pawn_valid_moves
+        @calls self.pseudo_to_strict_legal
+    """
         moves:list[Move] = []
-        piece = self.get_selected_piece(start_sq) 
+        piece = self.board_state.get_selected_piece(start_sq) 
         if piece == "..":
             return []
         piece_type = piece[1] # Extracts 'R', 'B', 'N', 'Q', 'K', or 'p'
+        # 1. Generate Pseudo-Legal Moves based on Piece Type
         if piece_type == "R":
             moves = self.generate_rook_valid_moves(start_sq, white_to_move)
         elif piece_type == "B":
@@ -408,53 +417,16 @@ class Move_validator:
         elif piece_type == "K":
             moves = self.generate_king_valid_moves(start_sq, white_to_move,check_castling)
         elif piece_type == "p":
-            # For-En-passant logic first we call the last move's data here and pass it to generate_pawn_moves()
+            # For En-passant logic, fetch the last move's data and pass it to generate_pawn_moves
             last_move = self.move_log.get_last_move_for_enpassant(start_sq[0])
             moves = self.generate_pawn_valid_moves(start_sq, white_to_move, last_move)
+        # WARNING: Mutating class state here is fine for a UI, but will cause 
+        # race conditions/overwrites if this function is used in a recursive Min-Max search!
         self.valid_moves = moves
-        legal_moves = self.pseudo_to_strict_legal(start_sq,kings_positon,white_to_move,stop_early)
+        # 2. Filter out moves that leave the King in check
+        legal_moves = self.pseudo_to_strict_legal(kings_position,white_to_move,moves,stop_early)
 
         return legal_moves
-
-    # ---- Helpers ----
-    def is_empty_square(self, target_sq: tuple[int,int]) -> bool:
-        '''
-        @param:  target_sq, The square on the board you want to check is empty or occupied by a piece.
-        @return: True if the square is empty, else False
-        @error:  ValueError, if target_sq has values outside of [0,7]
-        '''
-        assert target_sq, "Empty tuple passed to is_empty_square()"
-        row,col = target_sq
-        if not (0 <= row <= 7 and 0 <= col <= 7):
-            raise ValueError(f"Coordinates {target_sq} are out of board bounds.")
-        return self.board_state[row][col] == ".."
-    #
-    def get_selected_piece(self, target_sq: tuple[int,int]) -> str:
-        '''
-        @param:  target_sq, The square on the board you want to identify by which piece it is occupied by.
-        @return: Any valid piece or ".." if it is empty
-        @error:  ValueError, if target_sq has values outside of [0,7]
-        '''
-        assert target_sq, "Empty tuple passed to get_selected_piece()"
-        row,col = target_sq
-        if not (0 <= row <= 7 and 0 <= col <= 7):
-            raise ValueError(f"Coordinates {target_sq} are out of board bounds.")
-        return self.board_state[row][col]
-    #
-    def is_enemy_piece(self, target_sq: tuple[int, int], white_to_move: bool) -> bool:
-        '''
-        @param:     target_sq,     The square on the board you want to check has an enemy piece of not.
-                    white_to_move, A boolean representing if it is white's turn to move or not
-        @return:    True   if target_sq has an enemy piece
-                    False  if target_sq is empty or is invalid 
-        '''
-        piece = self.get_selected_piece(target_sq)
-        if not piece or piece == "..": 
-            return False
-        if white_to_move:
-            return 'b' in piece
-        else:
-            return 'w' in piece
     #
     def is_pawn_promotion(self,
         start_sq:tuple[int,int], 
@@ -467,13 +439,10 @@ class Move_validator:
         @return: True if is a pawn promotion, else False
         '''
         # Check-01, is a pawn selected ? 
-        if 'p' not in  self.get_selected_piece(start_sq):
+        if 'p' not in  self.board_state.get_selected_piece(start_sq):
             return False
         target_row ,target_col  = target_sq 
         return target_row == 7 or target_row == 0          
-    # 
-    def is_check_mate(self) -> bool:
-        return len(self.strictly_legal_moves) == 0
 
     # --- Internal-Functions ---
     def get_sliding_moves(self, 
@@ -490,14 +459,14 @@ class Move_validator:
         @return A list of Move objects representing pseudo-legal moves (king safety ignored).
 
         @calls 
-        - self.get_selected_piece()
-        - self.is_empty_square()
-        - self.is_enemy_piece()
+        - self.board_state.get_selected_piece()
+        - self.board_state.is_empty_square()
+        - self.board_state.is_enemy_piece()
         """
         # Declare variables
         valid_moves: list[Move] = []
         start_x, start_y = start_sq
-        piece_moving = self.get_selected_piece(start_sq)
+        piece_moving = self.board_state.get_selected_piece(start_sq)
         # For all directions 
         for dx, dy in directions:
             curr_x = dx + start_x
@@ -505,13 +474,13 @@ class Move_validator:
             # Slide in the current direction until hitting the edge of the board
             while 0 <= curr_x < 8 and 0 <= curr_y < 8:
                 loc = (curr_x,curr_y) 
-                if self.is_empty_square(loc):       
+                if self.board_state.is_empty_square(loc):       
                     # Square is empty: Add move and continue sliding
                     valid_moves.append(Move(start_sq=start_sq, end_sq=loc, piece_moved=piece_moving))
                 else:                               
                     # Square is occupied: Check if it's an enemy piece
-                    if self.is_enemy_piece(loc,white_to_move):      # if a piece(enemy)
-                        captured_piece = self.get_selected_piece(loc)
+                    if self.board_state.is_enemy_piece(loc,white_to_move):      # if a piece(enemy)
+                        captured_piece = self.board_state.get_selected_piece(loc)
                         valid_moves.append(Move(start_sq=start_sq, end_sq=loc, piece_moved=piece_moving, piece_captured=captured_piece))
                     # Break the while loop; a piece blocks further sliding in this direction
                     break
@@ -521,36 +490,49 @@ class Move_validator:
         return valid_moves
     #  
     def pseudo_to_strict_legal(self,
-        start_sq:tuple[int,int],
-        kings_positon:tuple[int,int],
+        kings_position:tuple[int,int],
         white_to_move:bool,
-        pseudo_valid_moves:list[Move] =[],
-        stop_early: bool = False) -> list[tuple[int,int]]:
-        '''
-        @use:           takes a list of pseduo legal moves and edits the self.legal_moves into strictly legal moves from it
-        @param:         start_sq:       square with the piece for which the legal moves are being search for 
-                        kings_positon:  If white_to_move is true then the white king's position, else the black's.
-                        white_to_move:  A boolean representing if it is white's turn to move or not
-        @flow:          called by get_move_suggestions()
-        @calls:         1. move()   2. unmove()   3. king_in_check()
-        @return         a list of valid_squares, which are fully legal
-        '''
+        pseudo_valid_moves:list[Move] | None = None,
+        stop_early: bool = False) -> list[Move]:
+        """
+        @brief Filters a list of pseudo-legal moves into strictly legal moves.
+    
+        @details Temporarily applies each move to the board and evaluates if the 
+                 player's own king is left in check. If so, the move is illegal 
+                 and discarded. Uses a stop_early flag to short-circuit the loop, 
+                 which is highly optimized for checkmate/stalemate verification.
+             
+        @param kings_position Tuple (x,y) of the active player's King.
+        @param white_to_move True if it is White's turn, False for Black.
+        @param pseudo_valid_moves List of pseudo-legal Move objects to filter.
+        @param stop_early If True, returns immediately upon finding the first valid move.
+    
+        @return A list of completely legal Move objects.
+    
+        @calls self.board_state.apply_move
+        @calls self.board_state.revert_move
+        @calls self.king_in_check
+        """
+        # *** Check-01 ***
+        if pseudo_valid_moves is None:
+            pseudo_valid_moves = []
+        
         strictly_legal_moves:list[Move] = []
-        for target_sq in self.valid_moves:
-            #  Make the move 
-            captured = self.move(start_sq,target_sq)
 
-            # Determine the king's location for this simulation
-            piece_moved = self.board_state[target_sq[0]][target_sq[1]]
-            current_king_sq = target_sq if "K" in piece_moved else kings_positon
+        for move in pseudo_valid_moves:
+            # 1. Temporarily make the move
+            self.board_state.apply_move(move)
+
+            # 2. Determine the king's location for this simulation
+            current_king_sq = move.end_sq if "K" in move.piece_moved else kings_position
             
-            # Now check if the king is still is in check ? 
+            # 3. Verify if the king is attacked
             if self.king_in_check(white_to_move,current_king_sq): 
-                self.unmove(start_sq,target_sq, captured)
+                self.board_state.revert_move(move)
             else:
-                strictly_legal_moves.append(target_sq)
-                self.unmove(start_sq,target_sq, captured)
-                # *** Check-01 ***  Is this for the min-max algorithm ?
+                strictly_legal_moves.append(move)
+                self.board_state.revert_move(move)
+                # *** Check-02 ***  |   Short-circuit for Min-Max or Checkmate/Stalemate evaluation
                 if stop_early:
                     self.strictly_legal_moves = strictly_legal_moves
                     return strictly_legal_moves
@@ -558,126 +540,78 @@ class Move_validator:
         self.strictly_legal_moves = strictly_legal_moves
         return strictly_legal_moves
     #
-    def move(self,start_sq: tuple[int,int], target_sq:tuple[int,int]) -> str:
-        '''
-        @use:       used to move a piece in game-state, and update king's pos in game_log, but does not make a enty in move_log.
-        @param:     start_sq:   square form where the is piece to be moved
-                    target_sq:  square where the piece will be moved to 
-        @note:      1. it is expected that after this function call its clean-up function un_move() is also called
-                    2. to be noted that, this function does not update the move_log.
-        @flow:      called by pseudo_to_strict_legal()
-        @returns:   piece_captured -> str.  The piece which was captured which is used by the cleanup(un-move) to put it back in board_state
-        '''
-        # 0. Make variables
-        start_row, start_col = start_sq
-        target_row,target_col = target_sq
-        piece_to_move = self.board_state[start_row][start_col]
-        piece_captured = self.board_state[target_row][target_col]
-        # 1. Make move in game-state
-        self.board_state[target_row][target_col] = piece_to_move
-        self.board_state[start_row][start_col] = ".."
-        # 2. For En-pasant simulation
-        if piece_to_move[1] == "p" and start_col != target_col and piece_captured == "..":
-            piece_captured = self.board_state[start_row][target_col]
-            self.board_state[start_row][target_col] = ".."
-            return piece_captured + "_enpassant"
-        # 3. For Castling simulation
-        elif piece_to_move[1] == "K" and abs(start_col - target_col) == 2:
-            side = piece_to_move[0] + ("K" if target_col > start_col else "Q")
-            r_start, r_end = CASTLE_ROOK_SQUARES[side]
-            self.board_state[r_end[0]][r_end[1]] = self.board_state[r_start[0]][r_start[1]]
-            self.board_state[r_start[0]][r_start[1]] = ".." 
-            return piece_captured + "_castled:" + side 
-        # 4. 
-        return piece_captured
-    #
-    def unmove(self, start_sq:tuple[int,int], target_sq:tuple[int,int], piece_captured:str = ".."):
-        '''
-        @use:       Removes a move from game-state and also updates log.king
-        @param:     start_sq:   square where the piece will move to
-                    target_sq:  the square from where the piece moves from 
-        @note:      1. it is expected that after this function call its clean-up function un_move() is also called
-                    2. to be noted that, this function does not update the move_log and therby is different form undo_move()
-        @flow:      called by pseudo_to_strict_legal()
-        '''
-        # 0. Make variables
-        start_row, start_col = start_sq
-        target_row,target_col = target_sq
-        piece_to_move = self.board_state[target_row][target_col]
-        # 1. Check if the last move was an enpassant or not 
-        if "_enpassant" in piece_captured:
-            real_piece_captured = piece_captured.replace("_enpassant","")
-            self.board_state[start_row][target_col] = real_piece_captured
-            self.board_state[target_row][target_col] = ".." 
-        # 2. Check for castling:
-        elif "_castled:" in piece_captured:
-            side = piece_captured.split(":")[1]
-            r_start,r_end = CASTLE_ROOK_SQUARES[side]
-            self.board_state[r_start[0]][r_start[1]] = self.board_state[r_end[0]][r_end[1]]
-            self.board_state[r_end[0]][r_end[1]] = ".."
-            self.board_state[target_row][target_col] = ".." 
-            piece_captured = piece_captured.split("_castled:")[0]
-        # 3. If simple move
-        else:
-            self.board_state[target_row][target_col] = piece_captured
-        self.board_state[start_row][start_col] = piece_to_move
-    #
-    def king_in_check(self, white_to_move: bool, kings_positon: tuple[int,int], last_move: tuple[int,int] | None = None) -> None | bool:
-        '''
-        @use:           verifies if the king is in check or not
-        @param:         white_to_move:  A boolean representing if it is white's turn to move or not
-                        kings_positon:  If white_to_move is true then the white king's position, else the black's.
-                        last_move:      The last move's start and end tuple from the logs, for en-passant checking
-        @flow:          called by:  pseudo_to_strict_legal()
-        @calls:         1. generate_piece_valid_moves(),    2. get_creating_check_squares()
-        @returns:       None,   if the king's position in the move_log_system class in uninitillized
-                        True,   if king is in check, else   False
-        '''
-        # Step-0
+    def king_in_check(self, 
+        white_to_move: bool, 
+        kings_position: tuple[int,int], 
+        last_move: Move | None = None) -> bool:
+        """
+        @brief Evaluates if a given king is currently under attack (in check).
+    
+        @details Utilizes highly optimized "Reverse Ray-Casting" with short-circuiting. 
+                 Instead of generating all enemy moves, it imagines the King as various 
+                 pieces and looks outward. If it "captures" an enemy piece capable of 
+                 that movement, the King is in check. Queen checks are efficiently 
+                 merged into the Bishop and Rook directional checks.
+             
+        @param white_to_move True if evaluating the White King, False for Black.
+        @param kings_position Tuple (x, y) representing the King's location to check.
+        @param last_move The last executed Move object. (Not used here, but kept in 
+                         signature if required by parent interface).
+    
+        @return True if the King is attacked, False otherwise.
+    
+        @calls self.generate_knight_valid_moves
+        @calls self.generate_bishop_valid_moves
+        @calls self.generate_rook_valid_moves
+        @calls self.generate_pawn_valid_moves
+        @calls self.generate_king_valid_moves
+        @calls self._is_attacked_by
+        """
+        # Step-0    |   Setup prefixes for reverse ray-casting
         prefix = "b" if white_to_move else "w"
-        kings_sq = kings_positon
-        row,col = kings_sq
-        self.in_check_from.clear()
-        #  Step-01   -> Knights
-        check = prefix + "N"
-        kinght_squares = self.generate_knight_valid_moves(kings_sq, white_to_move)
-        self.get_creating_check_squares(kinght_squares,check)
-        #  Step-02  ->  Bishop
-        check = prefix + "B"
-        bishop_pieces = self.generate_bishop_valid_moves(kings_sq, white_to_move)
-        self.get_creating_check_squares(bishop_pieces,check)
-        # Step-03   ->  Rook
-        check = prefix + "R"
-        rook_pieces = self.generate_rook_valid_moves(kings_sq, white_to_move)
-        self.get_creating_check_squares(rook_pieces,check)
-        # Step-04   ->  Queen
-        check = prefix + "Q"
-        queen_pieces = self.generate_queen_valid_moves(kings_sq, white_to_move)
-        self.get_creating_check_squares(queen_pieces,check)
-        # Step-05   ->  King
-        check = prefix + "K"
-        king_pieces = self.generate_king_valid_moves(kings_sq, white_to_move,False)
-        self.get_creating_check_squares(king_pieces,check)
-        # Step-06   ->  Pawn
-        check = prefix + "p"
-        pawn_pieces = self.generate_pawn_valid_moves(kings_sq, white_to_move,last_move)
-        self.get_creating_check_squares(pawn_pieces,check)
-        return len(self.in_check_from) > 0
+        kings_sq = kings_position
+
+        # 1. Check Knights
+        if self._is_attacked_by(self.generate_knight_valid_moves(kings_sq, white_to_move), [prefix + "N"]):
+            return True
+    
+        # 2. Check Diagonals (Bishops AND Queens)
+        if self._is_attacked_by(self.generate_bishop_valid_moves(kings_sq, white_to_move), [prefix + "B", prefix + "Q"]):
+            return True
+
+        # 3. Check Straights (Rooks AND Queens)
+        if self._is_attacked_by(self.generate_rook_valid_moves(kings_sq, white_to_move), [prefix + "R", prefix + "Q"]):
+            return True
+
+        # 4. Check Pawns
+        if self._is_attacked_by(self.generate_pawn_valid_moves(kings_sq, white_to_move), [prefix + "p"]):
+            return True
+
+        # 5. Check Kings (Prevents Kings from stepping adjacent to each other)
+        if self._is_attacked_by(self.generate_king_valid_moves(kings_sq, white_to_move, False), [prefix + "K"]):
+            return True
+        
+        return False
     #
-    def get_creating_check_squares(self, squares_to_check:list[tuple[int,int]], piece_being_searched: str):
-        '''
-        @use:       to get a list of squares from where the king is in attack from 
-        @param:     squares_to_check:       list of pseudo-legal-moves
-                    piece_being_searched:   piece which found at these squares will give a check.
-        @flow:      called by:     used by king_in_check()
-        @returns:   None:   if square_to_check is empty, which is not possible
-        '''
-        if not squares_to_check:
-            return
-        else:
-            for _row,_col in squares_to_check:
-                if piece_being_searched == self.board_state[_row][_col]:
-                    self.in_check_from.append((_row,_col))
+    def _is_attacked_by(self, moves_to_check: list[Move], target_pieces: list[str]) -> bool:
+        """
+        @brief Helper function to identify if generated pseudo-moves hit specific enemy pieces.
+    
+        @details Iterates over the provided list of pseudo-legal moves. If any of 
+                 those moves result in the capture of a piece listed in target_pieces, 
+                 an attack is confirmed.
+             
+        @param moves_to_check A list of pseudo-legal Move objects radiating from the King.
+        @param target_pieces A list of string identifiers for the enemy pieces (e.g., ['bB', 'bQ']).
+    
+        @return True if a target piece is found at the end of a move, False otherwise.
+    
+        @calls None
+        """
+        for move in moves_to_check:
+            if move.piece_captured in target_pieces:
+                return True
+        return False
 
     # --- Pseudo-valid moves generation ---
     # Rook the TANK
@@ -732,25 +666,25 @@ class Move_validator:
     
         @return A list of Move objects containing metadata for all valid knight jumps (king safety ignored).
     
-        @calls self.get_selected_piece
-        @calls self.is_empty_square
-        @calls self.is_enemy_piece
+        @calls self.board_state.get_selected_piece
+        @calls self.board_state.is_empty_square
+        @calls self.board_state.is_enemy_piece
         @calls Move.__init__ (DataClass constructor)
         """
         moves = [(2,1),(2,-1),(-2,-1),(-2,1),(1,2),(1,-2),(-1,-2),(-1,2)]
         start_x, start_y = start_sq
         valid_moves:list[Move]= []
-        piece_moving = self.get_selected_piece(start_sq)
+        piece_moving = self.board_state.get_selected_piece(start_sq)
         for mx,my in moves:
             curr_x = start_x + mx
             curr_y = start_y + my
             if 0 <= curr_x < 8 and 0 <= curr_y < 8:
                 loc = (curr_x,curr_y)
-                if self.is_empty_square(loc):
+                if self.board_state.is_empty_square(loc):
                     valid_moves.append(Move(start_sq=start_sq, end_sq=loc, piece_moved=piece_moving))
                 else:
-                    if self.is_enemy_piece(loc,white_to_move):
-                        captured_piece = self.get_selected_piece(loc)
+                    if self.board_state.is_enemy_piece(loc,white_to_move):
+                        captured_piece = self.board_state.get_selected_piece(loc)
                         valid_moves.append(Move(start_sq=start_sq, end_sq=loc, piece_moved=piece_moving, piece_captured=captured_piece))
         return valid_moves
     # Queen the MVP
@@ -789,9 +723,9 @@ class Move_validator:
     
         @return A list of Move objects containing all valid king steps and castling moves.
     
-        @calls self.get_selected_piece
-        @calls self.is_empty_square
-        @calls self.is_enemy_piece
+        @calls self.board_state.get_selected_piece
+        @calls self.board_state.is_empty_square
+        @calls self.board_state.is_enemy_piece
         @calls self.is_castling_allowed
         @calls Move.__init__ (DataClass constructor)
         """
@@ -799,7 +733,7 @@ class Move_validator:
         # 8 directional offsets (orthogonal + diagonal)
         moves = [(-1,0),(1,0),(0,1),(0,-1),(-1,1),(1,-1),(-1,-1),(1,1)]
         start_x, start_y = start_sq
-        piece_moving = self.get_selected_piece(start_sq)
+        piece_moving = self.board_state.get_selected_piece(start_sq)
         # 1. Standard King Moves
         for mx,my in moves:
             curr_x = start_x + mx        
@@ -807,11 +741,11 @@ class Move_validator:
             # Ensure the evaluated square is within board bounds
             if 0 <= curr_x < 8 and 0 <= curr_y < 8:
                 loc = (curr_x,curr_y)
-                if self.is_empty_square(loc):
+                if self.board_state.is_empty_square(loc):
                     valid_moves.append(Move(start_sq=start_sq, end_sq=loc, piece_moved=piece_moving))
                 else:
-                    if self.is_enemy_piece(loc,white_to_move):
-                        captured_piece = self.get_selected_piece(loc)
+                    if self.board_state.is_enemy_piece(loc,white_to_move):
+                        captured_piece = self.board_state.get_selected_piece(loc)
                         valid_moves.append(Move(start_sq=start_sq, end_sq=loc, piece_moved=piece_moving, piece_captured=captured_piece))
         # 2. Castling-Logic
         if check_castling:
@@ -843,15 +777,15 @@ class Move_validator:
     
         @return A list of Move objects containing all valid pawn moves.
     
-        @calls self.get_selected_piece
-        @calls self.is_empty_square
-        @calls self.is_enemy_piece
+        @calls self.board_state.get_selected_piece
+        @calls self.board_state.is_empty_square
+        @calls self.board_state.is_enemy_piece
         @calls Move.__init__ (DataClass constructor)
         """
         valid_moves:list[Move] = []
         start_x, start_y = start_sq
         # Variables for white and black promotion options
-        piece_moving = self.get_selected_piece(start_sq)
+        piece_moving = self.board_state.get_selected_piece(start_sq)
         if white_to_move:
             promotion_pieces = ["wQ","wR","wB","wN"]
         else:
@@ -862,7 +796,7 @@ class Move_validator:
         # 1. Standard Forward Pushes
         one_step = (start_x + direction, start_y)
         if 0 <= one_step[0] <= 7:
-            if self.is_empty_square(one_step):
+            if self.board_state.is_empty_square(one_step):
                 # 1.1 Promotion-Logic (Forward Push)
                 if one_step[0] == 7 or one_step[0] == 0:
                     for piece in promotion_pieces:
@@ -871,7 +805,7 @@ class Move_validator:
                     valid_moves.append(Move(start_sq=start_sq, end_sq=one_step, piece_moved=piece_moving))
                 # 1.2. Double Step Forward (Only valid if the single step is also empty)
                 two_step = (start_x + direction*2, start_y)
-                if start_x == starting_point and self.is_empty_square(two_step):
+                if start_x == starting_point and self.board_state.is_empty_square(two_step):
                     valid_moves.append(Move(start_sq=start_sq, end_sq=two_step, piece_moved=piece_moving))
 
         # 2. Diagonal Captures
@@ -880,9 +814,9 @@ class Move_validator:
         if 0 <= target_x <= 7:
             for target_y in capture_files:
                 if 0 <= target_y <= 7:
-                    if self.is_enemy_piece((target_x,target_y),white_to_move):
+                    if self.board_state.is_enemy_piece((target_x,target_y),white_to_move):
                         target_loc = (target_x, target_y)
-                        captured_piece = self.get_selected_piece(target_loc)
+                        captured_piece = self.board_state.get_selected_piece(target_loc)
 
                         # 2.1 Promotion-Logic (Diagonal Capture)
                         if target_x == 7 or target_x == 0:
@@ -996,7 +930,139 @@ class Move_validator:
             return (False,False)
         # End-01    |   Return the rights
         return (king_side_rights, queen_side_rights)
+ 
+
+class Game_board:
+    """
+    @class game_board
+    @brief Manages the 8x8 grid representing the current physical state of the game.
     
+    @details Exists solely to execute and revert validated moves. It does not 
+             handle rule validation, turn tracking, or move generation.
+    """
+    def __init__(self):
+        self.board = [
+                    ["bR","bN","bB","bQ","bK","bB","bN","bR"],
+                    ["bp","bp","bp","bp","bp","bp","bp","bp"],
+                    ["..","..","..","..","..","..","..",".."],
+                    ["..","..","..","..","..","..","..",".."],
+                    ["..","..","..","..","..","..","..",".."],
+                    ["..","..","..","..","..","..","..",".."],
+                    ["wp","wp","wp","wp","wp","wp","wp","wp"],
+                    ["wR","wN","wB","wQ","wK","wB","wN","wR"]
+                ]
+
+    def apply_move(self,move:Move): 
+        """
+        @brief Mutates the board state by executing a given move.
+        
+        @details Moves the piece to the target square, handles promotions, 
+                 removes captured pieces (including en-passant), and moves 
+                 the rook for castling. Assumes the move is already fully legal.
+                 
+        @param move The Move object containing all metadata needed to update the board.
+        
+        @calls None (Direct 2D array manipulation)
+        """
+        # *** Check-01 ***
+        if not move or not move.end_sq:
+            return
+        # *** Check-02 *** 
+        # All 'moves' are selected from strictly_legal list and they are all, checked while generation so, no need for bound checking.
+        start_row, start_col = move.start_sq
+        end_row, end_col = move.end_sq
+
+        # 1.    Move the piece 'selected' and convert it if its a promotion
+        self.board[end_row][end_col] =  move.promoted_to if  move.promoted_to else  move.piece_moved
+        self.board[start_row][start_col] = ".."
+
+        # 2.    Update the secondary effects of the move
+        # 2.1   En-passant
+        if move.is_enpassant:  
+            self.board[start_row][end_col] = ".."   # Remove the "captured" pawn
+
+        # 2.2   Castling
+        if move.castle_side:
+            r_start, r_end = CASTLE_ROOK_SQUARES[move.castle_side]
+            self.board[r_end[0]][r_end[1]] = self.board[r_start[0]][r_start[1]]
+            self.board[r_start[0]][r_start[1]] = ".." 
+
+    def revert_move(self,move:Move):   
+        """
+        @brief Restores the board state to exactly how it was before the move.
+        
+        @details Un-moves the primary piece, un-promotes it, restores captured 
+                 pieces to their correct squares, and returns the rook to its 
+                 original square if the move was a castle.
+                 
+        @param move The Move object containing the metadata of the move to undo.
+        
+        @calls None (Direct 2D array manipulation)
+        """
+        # *** Check-01 ***
+        if not move or not move.end_sq:
+            return
+        # *** Check-02 *** 
+        # All 'moves' are selected from strictly_legal list and they are all, checked while generation so, no need for bound checking.
+        start_row, start_col = move.start_sq
+        end_row, end_col = move.end_sq
+
+        # 1. Move the primary piece back (implicitly un-promotes if it was a promotion)
+        self.board[start_row][start_col] = move.piece_moved
+        self.board[end_row][end_col] = ".."
+
+        # 2. Handle captures and clearing the destination square
+        if move.piece_captured:
+            if move.is_enpassant:
+                self.board[start_row][end_col] = move.piece_captured
+            else:
+                self.board[end_row][end_col] = move.piece_captured
+        # 3. If it was castling, revert the rook
+        if move.castle_side:
+            r_start, r_end = CASTLE_ROOK_SQUARES[move.castle_side]
+            self.board[r_start[0]][r_start[1]] = self.board[r_end[0]][r_end[1]]
+            self.board[r_end[0]][r_end[1]] = ".." 
+
+    # ---- Helpers ----
+    def is_empty_square(self, target_sq: tuple[int,int]) -> bool:
+        '''
+        @param:  target_sq, The square on the board you want to check is empty or occupied by a piece.
+        @return: True if the square is empty, else False
+        @error:  ValueError, if target_sq has values outside of [0,7]
+        '''
+        assert target_sq, "Empty tuple passed to is_empty_square()"
+        row,col = target_sq
+        if not (0 <= row <= 7 and 0 <= col <= 7):
+            raise ValueError(f"Coordinates {target_sq} are out of board bounds.")
+        return self.board[row][col] == ".."
+    #
+    def get_selected_piece(self, target_sq: tuple[int,int]) -> str:
+        '''
+        @param:  target_sq, The square on the board you want to identify by which piece it is occupied by.
+        @return: Any valid piece or ".." if it is empty
+        @error:  ValueError, if target_sq has values outside of [0,7]
+        '''
+        assert target_sq, "Empty tuple passed to get_selected_piece()"
+        row,col = target_sq
+        if not (0 <= row <= 7 and 0 <= col <= 7):
+            raise ValueError(f"Coordinates {target_sq} are out of board bounds.")
+        return self.board[row][col]
+    #
+    def is_enemy_piece(self, target_sq: tuple[int, int], white_to_move: bool) -> bool:
+        '''
+        @param:     target_sq,     The square on the board you want to check has an enemy piece of not.
+                    white_to_move, A boolean representing if it is white's turn to move or not
+        @return:    True   if target_sq has an enemy piece
+                    False  if target_sq is empty or is invalid 
+        '''
+        piece = self.get_selected_piece(target_sq)
+        if not piece or piece == "..": 
+            return False
+        if white_to_move:
+            return 'b' in piece
+        else:
+            return 'w' in piece
+
 
 '''
 Responsibilities:
@@ -1008,7 +1074,6 @@ Responsibilities:
 6. NOTE: Move_log is a internal class -> meaning it is completely hidden to outside and only to be used by move_system
 '''
 from dataclasses import  dataclass
-import copy
 @dataclass
 class Move_log_entry:
     start_sq   :tuple[int,int]          # Square form where piece moved
