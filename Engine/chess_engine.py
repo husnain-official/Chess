@@ -25,6 +25,17 @@ class Move:
     is_enpassant:   bool = False      
     promoted_to:    str | None = None      
     castle_side:    str | None = None
+@dataclass
+class Castling_rights:
+    """
+    @class Castling_rights
+    @brief Data container tracking global castling availability.
+    @details Updated by the main engine when Kings or Rooks move.
+    """
+    white_king_side_rights:bool =  True
+    white_queen_side_rights:bool = True
+    black_king_side_rights:bool = True
+    black_queen_side_rights:bool = True
 
 # ----------------------------------------  Data-Tables  ----------------------------------------
 CASTLE_ROOK_SQUARES = {
@@ -34,7 +45,10 @@ CASTLE_ROOK_SQUARES = {
 PIECE_WEIGHTS = {
     "Q": 900, "R": 500, "B": 300,
     "N": 300, "p": 100
-}
+    }
+HOME_SQUARES = {
+    "wK": (7,4), "bK": (0,4)
+    }
 
 # ----------------------------------------  Logic  ----------------------------------------
 
@@ -45,10 +59,7 @@ class Engine:
         # for Move_validator usage:
         self.white_king = (7,4)     # For the king's safety function, we need to know the kings position at all time
         self.black_king = (0,4)     # Remove this hard-codded values later on
-        self.white_king_side_rights = True
-        self.white_queen_side_rights = True
-        self.black_king_side_rights = True
-        self.black_queen_side_rights = True
+        self.castling_right = Castling_rights
         # evaluation
         self.starting_material = 3900
         self.white_material = 3900
@@ -56,7 +67,7 @@ class Engine:
         # sub-systems
         self.board_state = Game_board()
         self.logs = Move_log_system()
-        self.rules = Move_validator(self.board_state, self.logs) # move_system is a part of Engine
+        self.rules = Move_validator(self.board_state, self.logs)
 
     # ---- Updating-The-Board-State ----
     '''
@@ -364,8 +375,6 @@ class Move_validator:
     def __init__(self, board_state:'Game_board', move_log):
         self.board_state = board_state      # The board-mutation-system's instance.
         self.move_log = move_log            # The log-management-system's instance.
-        self.valid_moves = []               # pseudo legal, may ignore king's safety.
-        self.strictly_legal_moves = []      # legal-moves, all rules followed.
         
     # ---- Called by Game-manager ----
     def get_move_suggestions(self,
@@ -373,7 +382,8 @@ class Move_validator:
         kings_position:tuple[int,int],
         white_to_move:bool,
         stop_early: bool = False,
-        check_castling:bool=False) -> list[Move]:
+        check_castling:bool=False,
+        rights:Castling_rights|None=None) -> list[Move]:
         """
         @brief Master routing function to generate all strictly legal moves for a selected piece.
     
@@ -415,14 +425,11 @@ class Move_validator:
         elif piece_type == "Q":
             moves = self.generate_queen_valid_moves(start_sq, white_to_move)
         elif piece_type == "K":
-            moves = self.generate_king_valid_moves(start_sq, white_to_move,check_castling)
+            moves = self.generate_king_valid_moves(start_sq, white_to_move,check_castling,rights)
         elif piece_type == "p":
             # For En-passant logic, fetch the last move's data and pass it to generate_pawn_moves
             last_move = self.move_log.get_last_move_for_enpassant(start_sq[0])
             moves = self.generate_pawn_valid_moves(start_sq, white_to_move, last_move)
-        # WARNING: Mutating class state here is fine for a UI, but will cause 
-        # race conditions/overwrites if this function is used in a recursive Min-Max search!
-        self.valid_moves = moves
         # 2. Filter out moves that leave the King in check
         legal_moves = self.pseudo_to_strict_legal(kings_position,white_to_move,moves,stop_early)
 
@@ -489,6 +496,29 @@ class Move_validator:
                 curr_y += dy
         return valid_moves
     #  
+    """
+    @note Architecture of Castling Validation & Infinite Recursion Prevention
+    
+    1. Pre-Validated Castling Moves: 
+       In the main generation flow, generate_king_valid_moves() is called with 
+       check_castling=True. This triggers is_castling_allowed(), which strictly 
+       verifies that the King is not currently in check, and that neither the 
+       passing square nor the destination square are under attack. Therefore, any 
+       castling move added to the pseudo-legal list is ALREADY strictly legal.
+       
+    2. The Infinite Recursion Trap: 
+       During the pseudo_to_strict_legal filtering phase, the engine verifies 
+       moves by calling king_in_check(). To do this via reverse ray-casting, 
+       king_in_check() calls generate_king_valid_moves(). If check_castling 
+       were allowed to be True here, it would call is_castling_allowed(), which 
+       calls king_in_check() again, creating a fatal infinite recursion loop.
+       
+    3. The Solution: 
+       We explicitly pass check_castling=False when generating King moves from 
+       within king_in_check(). This safely breaks the recursion loop. Because 
+       castling moves were already fully validated during step 1, they do not 
+       require re-validation during the pseudo-to-strict filtering phase.
+    """
     def pseudo_to_strict_legal(self,
         kings_position:tuple[int,int],
         white_to_move:bool,
@@ -534,10 +564,8 @@ class Move_validator:
                 self.board_state.revert_move(move)
                 # *** Check-02 ***  |   Short-circuit for Min-Max or Checkmate/Stalemate evaluation
                 if stop_early:
-                    self.strictly_legal_moves = strictly_legal_moves
                     return strictly_legal_moves
             
-        self.strictly_legal_moves = strictly_legal_moves
         return strictly_legal_moves
     #
     def king_in_check(self, 
@@ -708,7 +736,7 @@ class Move_validator:
         bishop_moves = self.generate_bishop_valid_moves(start_sq, white_to_move)
         return rook_moves + bishop_moves
     # King (idk, no opinion here)
-    def generate_king_valid_moves(self, start_sq: tuple[int,int],white_to_move:bool,check_castling=False) -> list[Move]:
+    def generate_king_valid_moves(self, start_sq: tuple[int,int],white_to_move:bool,check_castling=False,rights:Castling_rights|None=None) -> list[Move]:
         """
         @brief Calculates all pseudo-legal moves for the King, including castling.
     
@@ -749,7 +777,7 @@ class Move_validator:
                         valid_moves.append(Move(start_sq=start_sq, end_sq=loc, piece_moved=piece_moving, piece_captured=captured_piece))
         # 2. Castling-Logic
         if check_castling:
-            rights = self.is_castling_allowed(start_sq,white_to_move)
+            rights = self.is_castling_allowed(start_sq,white_to_move,rights)
             if rights:
                 king_side, queen_side = rights
                 if king_side:
@@ -842,95 +870,100 @@ class Move_validator:
             allowed_end = (start_x + direction, last_end_y)
             valid_moves.append(Move(start_sq=start_sq, end_sq=allowed_end, piece_moved=piece_moving, piece_captured=last_move.piece_moved, is_enpassant=True))
         return valid_moves
-   
-    '''
-    @return:    None,                                       If the king is currently in check.
-                [king_side_rights,queen_side_rights],       A tuple representing castling rights of both sides
-        '''
-    def is_castling_allowed(self, start_sq: tuple[int,int], white_to_move:bool) -> tuple[bool,bool] | None:
-        # *** Check-01 ***
-        home_sq = (7,4) if white_to_move else (0,4)
+    #
+    def is_castling_allowed(self, start_sq: tuple[int,int], white_to_move:bool,rights:Castling_rights|None=None) -> tuple[bool,bool] | None:
+        """
+        @brief Evaluates if castling is completely legal for the current board state.
+    
+        @details Executes a rigorous 4-step validation: 
+                 1. Verifies the King hasn't lost global castling rights.
+                 2. Confirms the King is not currently in check.
+                 3. Scans to ensure all spaces between the King and Rook are empty.
+                 4. Verifies the King will not pass through or land on an attacked square.
+             
+        @param start_sq Tuple (x, y) representing the King's current square.
+        @param white_to_move True if evaluating White's castling, False for Black.
+        @param rights The Castling_rights dataclass tracking global moved-piece rules.
+    
+        @return A tuple of (king_side_allowed, queen_side_allowed) booleans. 
+                Returns None if the King is not on its home square or in check.
+            
+        @calls self.king_in_check
+        @calls self.board_state.get_selected_piece
+        """
+        # *** Check-01 *** | Guard against missing rights object and wrong squares
+        if not rights:
+            return None
+
+        home_sq = HOME_SQUARES["wK"] if white_to_move else HOME_SQUARES["bK"]
         if start_sq != home_sq:
             return None
-        piece = self.board_state[start_sq[0]][start_sq[1]]
-        king_side_rights = True
-        queen_side_rights = True
-        # Flow-00   |       Is the king in check ? 
+
+        # Extract global castling rights based on turn
+        king_side_rights = rights.white_king_side_rights if white_to_move else rights.black_king_side_rights
+        queen_side_rights = rights.white_queen_side_rights if white_to_move else rights.black_queen_side_rights
+
+        # *** Check-02 *** | Initial check: Did we already lose all rights?
+        if not king_side_rights and not queen_side_rights:
+            return (False, False)
+        
+        # Flow-01 | Is the king currently in check? (Cannot castle out of check)
         if self.king_in_check(white_to_move, start_sq):
             return None
-        # Flow-01   |       If king has moved, both king and queen side castling rights are stripped
-        if self.move_log.has_piece_moved_from_original_square(start_sq):
-            return (False,False)
-        # Alt       |       If king has'nt moved
-        # Flow-02 |       Check if squares are empty
-        row,col = start_sq
-        col += 1
-        while(col < 7): # king side: 
-            if self.board_state[row][col] != "..":
-                king_side_rights = False
-                break
+        
+        # Flow-02 | Check if squares between King and Rook are empty
+        if king_side_rights:
+            row,col = start_sq
             col += 1
-        row,col = start_sq
-        col -= 1
-        while(col > 0): # queen side
-            if self.board_state[row][col] != "..":
-                queen_side_rights = False
-                break
+            while(col < 7): # King side spaces
+                if self.board_state.get_selected_piece((row,col)) != "..":
+                    king_side_rights = False
+                    break
+                col += 1
+        if queen_side_rights:
+            row,col = start_sq
             col -= 1
-        # Flow-03   |       If any of the rooks have moved, strip them of their rights
-        ''' Since 'white_king' is at (7,4). King side rook will be at (7,4+3), queen side rook will be at (7, 4-4) 
-            Similarly, for 'black_king' at (0,4). It will be (0,4+3), and (0, 4-4).                                 '''
-        rook = "wR" if ("w" in piece) else "bR"
-        king_side_rook = (start_sq[0],start_sq[1]+3)
-        queen_side_rook = (start_sq[0],start_sq[1]-4)
-        # Alt       |
-        if self.board_state[king_side_rook[0]][king_side_rook[1]] == rook:
-            if self.move_log.has_piece_moved_from_original_square(king_side_rook):
-                king_side_rights = False
-        else:
-            king_side_rights = False
-        #
-        if self.board_state[queen_side_rook[0]][queen_side_rook[1]] == rook:
-            if self.move_log.has_piece_moved_from_original_square(queen_side_rook):
-                queen_side_rights = False
-        else:
-            queen_side_rights = False
-        # Alt       |       Both rooks have moved, i.e castling not allowed on either side
-        if king_side_rights == queen_side_rights and king_side_rights == False:
-            return (False,False)
-        # Flow-04   |       Check if the respective sides: Passing squares are in check or not -> squares that the king will jump over
-        ''' The passing squares are obtained such as: white: (7,4) then for king_side (7,4+1) and queen_side (7,4-1) same for black king '''
-            # King_side -> Check if conditions might fail now
+            while(col > 0): # Queen side spaces
+                if self.board_state.get_selected_piece((row,col)) != "..":
+                    queen_side_rights = False
+                    break
+                col -= 1
+
+        # Flow-04 | Check if the passing squares (squares the king will jump over) are attacked   
+        # The passing squares are (x, y+1) for King-side and (x, y-1) for Queen-side.  
         if king_side_rights:
             king_passing_square = (start_sq[0],start_sq[1]+1)
             if self.king_in_check(white_to_move, king_passing_square):
                 king_side_rights = False
-             # Queen_side -> Check if conditions might fail now
+
         if queen_side_rights: 
             queen_passing_square = (start_sq[0],start_sq[1]-1)
             if self.king_in_check(white_to_move, queen_passing_square):
                 queen_side_rights = False
-        # Alt       |      Both passing squares are in check
-        if king_side_rights == queen_side_rights and king_side_rights == False:
-            return (False,False) 
-        # Flow-05   |       Check if the landing_squares are in check or not -> squares where the king will land
-        ''' The passing squares are obtained such as: white: (7,4) then for king_side (7,4+2) and queen_side (7,4-2) same for black king '''
-        # King_side -> Check if conditions might fail now
+
+        # Alt-01    |      Both passing squares are in check
+        if not king_side_rights and not queen_side_rights:
+            return (False, False) 
+        
+        # Flow-05 | Check if the landing squares (where the King halts) are attacked
+        # The landing squares are (x, y+2) for King-side and (x, y-2) for Queen-side.
         if king_side_rights:
             king_side_landing = (start_sq[0],start_sq[1]+2)
             if self.king_in_check(white_to_move, king_side_landing):
                 king_side_rights = False
-             # Queen_side -> Check if conditions might fail now
+
         if queen_side_rights: 
             queen_side_landing = (start_sq[0],start_sq[1]-2)
             if self.king_in_check(white_to_move, queen_side_landing):
                 queen_side_rights = False
-        # Alt       |      Both passing squares are in check
-        if king_side_rights == queen_side_rights and king_side_rights == False:
-            return (False,False)
-        # End-01    |   Return the rights
+
+        # Alt-02    | Both landing squares are in check
+        if not king_side_rights and not queen_side_rights:
+            return (False, False)
+        
+        # End-01    |   Return the final validated rights
         return (king_side_rights, queen_side_rights)
- 
+
 
 class Game_board:
     """
@@ -1082,6 +1115,7 @@ class Move_log_entry:
     captured   :str                     # The piece previously at end_sq
     promoted_to:str = ""                # The piece the piece_moved got promoted into
     en_passant:bool = False             # Was the last move an en-passant ? 
+    # All above are a "Move" object and will be replaced by 1 Move object later on.
     revoked_rights: tuple[str, ...] = ()# For undo/redo to easily return/revoke rights of the pieces which castled last move
     castled: str = ""                   # "" | "wK" | "wQ" | "bK" | "bQ"  — which side, which color
 class Move_log_system:

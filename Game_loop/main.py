@@ -55,7 +55,7 @@ def main():
                     manager.manage_left_arrow()
 
         # II.   Game Logic ()
-        game_state = manager.engine.game_state
+        game_state = manager.engine.board_state.board
 
         # III.  Rendering (Output)
         manager.game_UI.draw_game_state(game_state,manager.suggestions)
