@@ -42,7 +42,7 @@ class Board_visuals:
                 if piece != "..":
                     self.screen.blit(self.images[piece],pygame.Rect(col*self.sq_size + self.eval_bar_width,row*self.sq_size,self.sq_size,self.sq_size))
     # Highlights the squares which are valid moves for the selected piece
-    def draw_suggestions(self,suggestions: Move):
+    def draw_suggestions(self,suggestions: list[Move]):
         if not suggestions:
             return
         # Create a surface the size of one square with alpha capability
@@ -80,7 +80,7 @@ class Board_visuals:
 
     # ---- Called-By-Manager ---- 
     # General function, draws:  1. Board, 2. Pieces, 3. Suggestions 4. Evaluation bar, 
-    def draw_game_state(self,game_state,suggestion: list[tuple[int,int]],white_perc:float= 50, black_perc:float= 50):
+    def draw_game_state(self,game_state,suggestion: list[Move],white_perc:float= 50, black_perc:float= 50):
         
         self.draw_board()
         self.draw_suggestions(suggestion)

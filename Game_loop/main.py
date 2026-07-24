@@ -109,6 +109,9 @@ class Game_manager:
     def manage_left_click(self, location):
         # Get square selected
         selected_sq = self.game_UI.from_pixels_to_square(location)
+        # Check-01  |   Clicks on eval-bar
+        if not selected_sq:
+            return
         # Finish-02 |   Is this a pawn promotion completion ?
         if self.system_state == "PROMOTION":
             if selected_sq not in self.to_overlap:
@@ -164,7 +167,7 @@ class Game_manager:
                 # Now next left_click should complete this promotion, and clean the input history, but calculating which piece was selected is difficult, no idea yet
                 return
         #   Alt     |   A valid move.
-            success = self.engine.confirm_move(self.matches[0])
+            self.engine.confirm_move(self.matches[0])
             self.eval_perc = self.engine.get_eval_percentages()
             print(f"DEBUG: White Score (A) = {self.eval_perc[0]}, Black Score (B) = {self.eval_perc[1]}")
             self.engine.evaluate_game_status()
@@ -195,12 +198,6 @@ class Game_manager:
         self.sq_selected = sq_selected
         self.clicks_history.append(self.sq_selected)
    
-'''
-     
-'''
-
-
-
 
 if __name__ == "__main__":
     main()
