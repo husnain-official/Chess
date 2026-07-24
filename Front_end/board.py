@@ -1,6 +1,6 @@
 import pygame 
 import sys
-from Engine.chess_engine import Engine
+from Engine.chess_engine import Move
 '''
 Board_visuals:
 1. Will draw everything.                            ->  UI of the game
@@ -42,7 +42,7 @@ class Board_visuals:
                 if piece != "..":
                     self.screen.blit(self.images[piece],pygame.Rect(col*self.sq_size + self.eval_bar_width,row*self.sq_size,self.sq_size,self.sq_size))
     # Highlights the squares which are valid moves for the selected piece
-    def draw_suggestions(self,suggestions: list[tuple[int,int]]):
+    def draw_suggestions(self,suggestions: Move):
         if not suggestions:
             return
         # Create a surface the size of one square with alpha capability
@@ -51,7 +51,8 @@ class Board_visuals:
         # Alpha ranges from 0 (invisible) to 255 (completely solid)
         highlight_color = (0, 200, 0, 100)  
         highlight_surface.fill(highlight_color)
-        for y,x in suggestions:
+        unique_squares = set(move.end_sq for move in suggestions)
+        for y, x in unique_squares:
             # Draw the transparent surface onto the main screen
             self.screen.blit(highlight_surface, (x*self.sq_size + self.eval_bar_width,y*self.sq_size ))
     #

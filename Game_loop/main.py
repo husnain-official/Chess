@@ -1,6 +1,6 @@
 import pygame 
 import sys
-from Engine.chess_engine import Engine
+from Engine.chess_engine import Engine, Move
 from Front_end.board import Board_visuals
 
 
@@ -58,7 +58,7 @@ def main():
         game_state = manager.engine.board_state.board
 
         # III.  Rendering (Output)
-        manager.game_UI.draw_game_state(game_state,manager.suggestions)
+        manager.game_UI.draw_game_state(game_state,manager.suggestions, white_perc= manager.eval_perc[0], black_perc= manager.eval_perc[1])
         game_status = manager.engine.game_status
         if manager.system_state == "PROMOTION":
             manager.game_UI.draw_promotion_pieces(manager.to_overlap,manager.pieces,location)
@@ -97,12 +97,14 @@ class Game_manager:
         # System-state  variables
         self.system_state = "RUNNING" # "Promotion" for pawn-promotion, "Pause" for pause
         # Input-flow    variables 
+        self.matches:list[Move] = []
         self.clicks_history = []     # To keep a temporary click log
         self.sq_selected = ()        # To save the square the user selected
         # Visual-effect variables
         self.suggestions = []
         self.to_overlap = []
         self.pieces = []
+        self.eval_perc = (50,50)
 
     def manage_left_click(self, location):
         # Get square selected
@@ -113,13 +115,18 @@ class Game_manager:
                 return
             index = self.to_overlap.index(selected_sq)
             piece_selected = self.pieces[index]
-            self.engine.execute_promotion(self.clicks_history[0],self.clicks_history[1],piece_selected)
+            for m in self.matches:
+                if m.promoted_to == piece_selected:
+                    move = m
+                    break
+            self.engine.confirm_move(move)
+            self.eval_perc = self.engine.get_eval_percentages()
             self.clean_inputs()
             self.clean_promotion()
             self.system_state  = "RUNNING"
             return
-        # Check-01  |   Is it a enemy piece ?
-        if len(self.clicks_history) == 0 and self.engine.rules.is_enemy_piece(selected_sq, self.engine.white_to_move):
+        # Check-01  |   Is a enemy piece being selected.
+        if len(self.clicks_history) == 0 and self.engine.is_enemy_piece(selected_sq):
             return
         # Flow-01   |   Is it a deselect ?
         if self.is_a_deselect(selected_sq):
@@ -129,64 +136,65 @@ class Game_manager:
         self.add_move_to_input_history(selected_sq)
         # Flow-02   |   Is it a selection move ? CHECK if its a selection of empty square
         if (len(self.clicks_history)) == 1:
-            if(self.engine.rules.is_empty_square(selected_sq)):
+            if(self.engine.is_empty_square(selected_sq)):
                 self.clean_inputs()
                 return
         #   Alt     |   A valid piece is selected, so generate and draw suggestions
             else:
-                kings_positon = self.engine.current_kings_position()
                 # For castling suggestion
                 if self.engine.white_to_move:
-                    check_castling = self.engine.white_king_side_rights or self.engine.white_queen_side_rights
+                    check_castling = self.engine.castling_right.white_king_side_rights or self.engine.castling_right.white_queen_side_rights
                 else:
-                    check_castling = self.engine.black_king_side_rights or self.engine.black_queen_side_rights
-                self.suggestions = self.engine.rules.get_move_suggestions(self.sq_selected,kings_positon,self.engine.white_to_move,False,check_castling)
+                    check_castling = self.engine.castling_right.black_king_side_rights or self.engine.castling_right.black_queen_side_rights
+                self.suggestions = self.engine.get_move_suggestions(self.sq_selected, False, check_castling)
                 print(self.clicks_history)
-                print(f"Legal: {self.engine.rules.strictly_legal_moves}")
+                print(f"Legal: {self.suggestions}")
         
         # FLow-03   |   Its a action-move.  CHECK if selected_sq is part of suggestions i.e is a valid move ? 
         if (len(self.clicks_history)) == 2:
-            if self.clicks_history[1] not in self.suggestions:
+        #   Alt     |   A valid move.   But, is it a pawn promotion ? 
+            self.matches = [m for m in self.suggestions if m.end_sq == selected_sq]
+            if not self.matches:
                 self.clean_inputs()
                 return
-        #   Alt     |   A valid move.   But, is it a pawn promotion ? 
-            if self.engine.rules.is_pawn_promotion(self.clicks_history[0],self.clicks_history[1],self.engine.white_to_move):
+            if len(self.matches) > 1:
                 self.system_state = "PROMOTION"
                 self.to_overlap,self.pieces = self.game_UI.get_pawn_promotion_visual_squares(self.clicks_history[1],self.engine.white_to_move)
                 self.game_UI.draw_promotion_pieces(self.to_overlap,self.pieces,location)
                 # Now next left_click should complete this promotion, and clean the input history, but calculating which piece was selected is difficult, no idea yet
                 return
         #   Alt     |   A valid move.
-            success = self.engine.confirm_move(self.clicks_history[0],self.clicks_history[1])
+            success = self.engine.confirm_move(self.matches[0])
+            self.eval_perc = self.engine.get_eval_percentages()
+            print(f"DEBUG: White Score (A) = {self.eval_perc[0]}, Black Score (B) = {self.eval_perc[1]}")
             self.engine.evaluate_game_status()
             print(self.clicks_history)
         # Finish-01 |   Clean the input history
-            if success:
-                self.clean_inputs()
+            self.clean_inputs()
         
     def manage_left_arrow(self):
         self.engine.undo_move()
+        self.eval_perc = self.engine.get_eval_percentages()
 
     def manage_right_arrow(self):
         self.engine.redo_move()
-                
-
+        self.eval_perc = self.engine.get_eval_percentages()
 
     #   ---- Helpers ----
     def is_a_deselect(self, sq_selected:tuple[int,int]) -> bool:
         return self.sq_selected == sq_selected  # sorry for the bad naming 
     def clean_inputs(self):
-        self.sq_selected = []
+        self.sq_selected = ()
         self.clicks_history.clear()
         self.suggestions.clear()
+        self.matches.clear()
     def clean_promotion(self):
         self.to_overlap.clear()
         self.pieces.clear()
     def add_move_to_input_history(self, sq_selected:tuple[int,int]):
         self.sq_selected = sq_selected
         self.clicks_history.append(self.sq_selected)
-
-
+   
 '''
      
 '''

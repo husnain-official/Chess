@@ -416,7 +416,15 @@ class Engine:
         action = "Gained" if add else "Lost"
         full_color = "White" if color == 'w' else "Black"
         print(f"{action} by {full_color}: {p_type}:{material_value}")
-
+    # 
+    def get_eval_percentages(self):
+        sum = self.white_material + self.black_material
+        if sum == 0:
+            return((0,0))
+        white_perc:float = (self.white_material / sum ) * 100
+        black_perc:float = (self.black_material / sum ) * 100
+        return ((white_perc,black_perc))
+    
     # ---- For Manager's Access ----
     def is_enemy_piece(self,target_sq:tuple[int,int]) -> bool:
         return self.board_state.is_enemy_piece(target_sq, self.white_to_move)
@@ -427,6 +435,9 @@ class Engine:
     def get_move_suggestions(self, start_sq:tuple[int,int], stop_early:bool, check_castling:bool):
         kings_pos = self.current_kings_position()
         return self.rules.get_move_suggestions(start_sq, kings_pos, self.white_to_move, stop_early, check_castling, self.castling_right)
+
+    def get_selected_piece(self, target_sq: tuple[int,int]) -> str:
+        return self.board_state.get_selected_piece(target_sq)
     
 class Move_validator:
     """
