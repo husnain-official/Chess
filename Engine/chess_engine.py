@@ -8,7 +8,7 @@ class Game_status(Enum):
     DRAW_50_MOVE = auto()
     DRAW_INSUFFICIENT_MATERIAL = auto()
 
-from dataclasses import  dataclass
+from dataclasses import  dataclass, field
 @dataclass
 class Move:
     """
@@ -25,6 +25,7 @@ class Move:
     is_enpassant:   bool = False      
     promoted_to:    str | None = None      
     castle_side:    str | None = None
+
 @dataclass
 class Castling_rights:
     """
@@ -37,6 +38,13 @@ class Castling_rights:
     black_king_side_rights:bool = True
     black_queen_side_rights:bool = True
 
+@dataclass
+class Move_log_entry:
+    move:Move
+    revoked_rights: list[str] = field(default_factory=list)
+    moves_since_last_capture:int = 0
+    # For undo/redo to easily return/revoke rights of the pieces which castled last move
+
 # ----------------------------------------  Data-Tables  ----------------------------------------
 CASTLE_ROOK_SQUARES = {
     "wK": ((7,7),(7,5)), "wQ": ((7,0),(7,3)),
@@ -44,10 +52,12 @@ CASTLE_ROOK_SQUARES = {
     }
 PIECE_WEIGHTS = {
     "Q": 900, "R": 500, "B": 300,
-    "N": 300, "p": 100
+    "N": 300, "p": 100, "start": 3900
     }
 HOME_SQUARES = {
-    "wK": (7,4), "bK": (0,4)
+    "wK": (7,4),    "bK": (0,4),
+    "wKR": (7,7),   "bKR": (0,7),
+    "wQR": (7,0),   "bQR": (0,0)
     }
 
 # ----------------------------------------  Logic  ----------------------------------------
@@ -57,241 +67,240 @@ class Engine:
         self.game_status = Game_status.ONGOING
         self.white_to_move = True
         # for Move_validator usage:
-        self.white_king = (7,4)     # For the king's safety function, we need to know the kings position at all time
-        self.black_king = (0,4)     # Remove this hard-codded values later on
-        self.castling_right = Castling_rights
+        self.white_king = HOME_SQUARES["wK"]       # For the king's safety function, we need to know the kings position at all time
+        self.black_king = HOME_SQUARES["bK"]     
+        self.castling_right = Castling_rights()
         # evaluation
-        self.starting_material = 3900
-        self.white_material = 3900
-        self.black_material = 3900
+        self.starting_material = PIECE_WEIGHTS["start"]
+        self.white_material = PIECE_WEIGHTS["start"]
+        self.black_material = PIECE_WEIGHTS["start"]
         # sub-systems
-        self.board_state = Game_board()
-        self.logs = Move_log_system()
-        self.rules = Move_validator(self.board_state, self.logs)
+        self.board_state = Game_board()             # Instance for board-mutation
+        self.logs = Move_log_system()               # Instance for log-managment
+        self.rules = Move_validator(self.board_state, self.logs)     # Instance for move-validation/generation
 
-    # ---- Updating-The-Board-State ----
-    '''
-        FLOW:   |   Called by Manager 
-        Use:    |   Recives a move, checks if it follows all rules, and accepts/rejects it.
-        Calls:  |   1. rules.get_move_suggestions(),  2. logs.update_kings_position(),    3. logs.add_entry()
-        Returns |   bool -> True if move made successfully, False if move failed.
-        '''
+    # ---- Main-Flow ----
     def confirm_move(self,
-        start_sq : tuple[int,int],
-        target_sq: tuple[int,int]) -> bool:
-        # 0. Initilize variables
-        start_row, start_col = start_sq
-        target_row, target_col = target_sq
-        piece_to_move = self.game_state[start_row][start_col]
-        piece_captured =  self.game_state[target_row][target_col] 
-        en_passant = False
-
-        # *** Check:01 ***   Check if its the white/blacks turn to move.
-        if self.white_to_move and piece_to_move[0] == 'b':
-            return False
-        if not self.white_to_move and piece_to_move[0] == 'w':
-            return False
-
-        #  *** Check:02 ***     Is the current move an en-pasant ? 
-        is_pawn = "p" in piece_to_move
-        is_diagonal = start_col != target_col
-        if is_pawn and is_diagonal and self.game_state[target_row][target_col] == "..":
-            en_passant = True
-
-        #  *** Check:03 ***     Is castling rights avaliable ? 
-        if self.white_to_move:
-            check_castling = self.white_king_side_rights or self.white_queen_side_rights
-        else:
-            check_castling = self.black_king_side_rights or self.black_queen_side_rights
-        
-        #  *** Check:04 ***   Check if move is legal     
-        current_king = self.current_kings_position() 
-        valid_moves =  self.rules.get_move_suggestions(start_sq,current_king,self.white_to_move, check_castling=check_castling)
-        # NOTE: The get_move_suggestions is being called twice for each move right now, once when the piece is selected and second for internal
-        if target_sq not in valid_moves:
-            return False
-
-
-        # 1. Move the pieces in the game_state
-        piece_captured =  self.game_state[target_row][target_col] 
-        self.game_state[target_row][target_col] = piece_to_move
-        self.game_state[start_row][start_col] = ".."
-
-        #  *** Check:05 ***    Clean-up if it was an en-passant
-        if en_passant:
-            piece_captured = self.game_state[start_row][target_col]   
-            self.game_state[start_row][target_col] = ".."   # Remove the "captured" pawn
-        
-        #  *** Check-06 ***     Clean-up if it was a castling
-        castled = ""
-        if "K" in piece_to_move and abs(start_col - target_col) == 2:
-            rook_start_col, rook_end_col = None, None
-            if target_col > start_col:      # king-side
-                rook_start_col, rook_end_col = start_col + 3, start_col + 1
-            else:                            # queen-side
-                rook_start_col, rook_end_col = start_col - 4, start_col - 1
-            rook = self.game_state[start_row][rook_start_col]
-            self.game_state[start_row][rook_end_col] = rook
-            self.game_state[start_row][rook_start_col] = ".."
-            castled = piece_to_move[0] + ("K" if target_col > start_col else "Q")
-
-
-        # 2. update the move_log
-        revoked = self.rights_revoked_by(start_sq,piece_to_move,target_sq,piece_captured)
-        for right in revoked:
-            setattr(self, right + "_rights", False)
-        self.update_kings_position(target_sq,piece_to_move)
-        self.logs.add_entry(start_sq,target_sq,piece_to_move,piece_captured,"", en_passant, revoked,castled)
-
-        # 3. update the material score
-        self.update_material(piece_captured)
-        # NOTE: Updating white_to_move is solely the Engine's responsibility
-        self.white_to_move = not(self.white_to_move)  # will change only at the end
-        return True
+        move:Move):
+        """
+        @brief Executes a move on the board, updating all related game states and logs.
     
-    '''
-        FLOW:01 |   Called by Manager 
-        Use:    |   Recives a promotion move, checks if it follows all rules, and accepts/rejects it.
-        Calls:  |   1. logs.add_entry()
-        Returns |   bool -> True if promotion made successfully, False if promotion failed.
-        '''
-    def execute_promotion(self,
-        start_sq:tuple[int,int],
-        target_sq:tuple[int,int],
-        piece:str) -> bool:
-        # *** Check-01 ***
-        if target_sq not in self.rules.strictly_legal_moves:
-            return False
-        # 1. Update game_state.
-        start_row,start_col = start_sq
-        target_row,target_col = target_sq
-        piece_moved = self.game_state[start_row][start_col]
-        piece_captured =  self.game_state[target_row][target_col]
-        self.game_state[target_row][target_col] = piece
-        self.game_state[start_row][start_col] = ".."
-        # 2. Update the move_log 
-        self.logs.add_entry(start_sq,target_sq,piece_moved,piece_captured,piece)
-        # 3. update the material score
-        self.update_material(piece,True)
-        # 4. NOTE: Updating white_to_move is solely the Engine's responsibility
+        @details 
+        This is the main entry point for move execution called by the Manager. It assumes the 
+        move is already validated. It performs the physical board mutation, tracks castling rights 
+        lost during this turn, updates the internal King position trackers, logs the move for 
+        potential undo operations, updates material scores (handling both standard captures and 
+        pawn promotions), and finally toggles the active player turn.
+    
+        @param move The Move object containing start/end coordinates, piece data, and flags.
+        @return None
+        """
+        # 1. Move the pieces in the game_state
+        self.board_state.apply_move(move)
+
+        # 2. Update the castling_rights
+        revoked = self.revoke_castling_rights(move)
+
+        # 3. Update the king's position - mainly for undo/redo
+        self.update_kings_position(move.end_sq, move.piece_moved)
+
+        # 4. Update the logs
+        self.logs.add_entry(move, revoked)
+
+        # 5. Update the material score
+        if move.piece_captured:
+            self.update_material(move.piece_captured)
+        # Handle promotions (Subtract the pawn, add the promoted piece)
+        if move.promoted_to:
+            self.update_material(move.piece_moved)
+            self.update_material(move.promoted_to, add=True)
+
+        # 6. Update the turn to move
         self.white_to_move = not(self.white_to_move)  # will change only at the end
 
-    '''
-        FLOW    |   Called by Manager 
-        Use:    |   Un-do's the latest move from the board_state
-        Calls:  |   1. logs.process_undo()
-        Returns |   bool -> True if undo successful , False if undo fails(when no prior moves exist)
-        '''
-    def undo_move(self) -> bool:
+        return
+    # 
+    def undo_move(self):
+        """
+        @brief Reverts the most recently played move, restoring the game to its prior state.
+    
+        @details 
+        Pops the latest move from the history log's undo stack. It perfectly mirrors `confirm_move` 
+        in reverse: restoring lost castling rights, reverting the physical board matrix, returning 
+        the King to its starting square, restoring captured material (and reversing promotion 
+        material changes), and passing the turn back to the previous player.
+    
+        @return None 
+        """
         # 1. Receive Relevent Info
-        output = self.logs.process_undo()
+        entry:Move_log_entry = self.logs.process_undo()
         # *** Check-01 ***
-        if not output:
-            return False
+        if not entry:
+            return 
+        
         # 2. Initilize into variables
-        start_sq, end_sq, piece_moved, piece_captured, promoted_to,en_passant, revoked_rights, castled =  output
-        start_row, start_col = start_sq
-        end_row, end_col = end_sq
-        # 3. Restore what this move took away
+        move = entry.move
+        revoked_rights = entry.revoked_rights
+
+        # 3. Restore what rights this move took away
         for right in revoked_rights:
-            setattr(self, right + "_rights", True)
-        # 4. Move the piece at 'end' back to 'start'
-        self.game_state[start_row][start_col] = piece_moved
-        self.game_state[end_row][end_col] = ".."
-        # 5. If it was a capture, then re-spawn the captured piece
-        if piece_captured != ".." :
-            if en_passant:
-                self.game_state[start_row][end_col] = piece_captured
-            else:
-                self.game_state[end_row][end_col] = piece_captured
-        # 6. If it was a castling
-        if castled:
-            r_start, r_end = CASTLE_ROOK_SQUARES[castled]
-            self.game_state[r_start[0]][r_start[1]] = self.game_state[r_end[0]][r_end[1]]
-            self.game_state[r_end[0]][r_end[1]] = ".." 
-        # 7. Update the kings position if changed
-        if "K" in piece_moved:
-            if "w" in piece_moved:
-                self.white_king = end_sq
-            else:
-                self.black_king = end_sq
-        # 8. update the material score
-        self.update_material(piece_captured,True)
-        # 9. NOTE: Updating white_to_move is solely the Engine's responsibility
-        self.white_to_move = not(self.white_to_move)  # will change only at the end
-        return True
+            if right == "wK":
+                self.castling_right.white_king_side_rights = True
+            elif right == "wQ":
+                self.castling_right.white_queen_side_rights = True
+            elif right == "bK":
+                self.castling_right.black_king_side_rights = True
+            elif right == "bQ":
+                self.castling_right.black_queen_side_rights = True
 
-    '''
-        FLOW    |   Called by Manager 
-        Use:    |   If a move was previously undone, then this re-do's it. 
-        Calls:  |   1. logs.process_undo()
-        Returns |   bool -> True if redo successful , False if redo fails(when current board_state is the latest one)
-        '''
-    def redo_move(self) -> bool:
+        # 4. Move the piece at 'end' back to 'start'
+        self.board_state.revert_move(move)
+
+        # 5. Update the kings position if changed
+        self.update_kings_position(move.start_sq, move.piece_moved)
+                
+        # 6. update the material score
+        if move.piece_captured:
+            self.update_material(move.piece_captured,add = True)
+        if move.promoted_to:
+            self.update_material(move.promoted_to)
+            self.update_material(move.piece_moved, add=True)
+
+        # 7. NOTE: Updating white_to_move is solely the Engine's responsibility
+        self.white_to_move = not(self.white_to_move) 
+
+        return 
+    # 
+    def redo_move(self):
+        """
+        @brief Re-applies a previously undone move, stepping forward in the game history.
+    
+        @details 
+        Pops a move from the redo stack. Because the move is guaranteed to be fully legal, 
+        it bypasses standard move validation. It re-applies all state changes exactly as 
+        `confirm_move` would: physically moving the piece, re-revoking castling rights, 
+        updating the King's destination, updating material scores, and toggling the turn.
+    
+        @return None (Exits early returning None if the redo stack is empty).
+        """
         # 1. Receive Relevent Info
-        output = self.logs.process_redo()
+        entry:Move_log_entry= self.logs.process_redo()
         # *** Check-01 ***
-        if not output:
-            return False
+        if not entry:
+            return
+        
         # 2. Initilize into variables
-        start_sq, end_sq, piece_moved, piece_captured, promoted_to, en_passant, revoked_rights,castled = output
-        start_row, start_col = start_sq
-        end_row, end_col = end_sq
+        move  = entry.move
+        revoked_rights = entry.revoked_rights
+        
         # 3. reapply what this move took away
         for right in revoked_rights:
-            setattr(self, right + "_rights", False)
+            if right == "wK":
+                self.castling_right.white_king_side_rights = False
+            elif right == "wQ":
+                self.castling_right.white_queen_side_rights = False
+            elif right == "bK":
+                self.castling_right.black_king_side_rights = False
+            elif right == "bQ":
+                self.castling_right.black_queen_side_rights = False
+            
         # 4. Move the piece 
-        self.game_state[end_row][end_col] = promoted_to if promoted_to else piece_moved
-        self.game_state[start_row][start_col] = ".."
-        if en_passant:
-            self.game_state[start_row][end_col] = ".."
-        # 5. Redo the castling:
-        if castled:
-            r_start, r_end = CASTLE_ROOK_SQUARES[castled]
-            self.game_state[r_end[0]][r_end[1]] =  self.game_state[r_start[0]][r_start[1]]
-            self.game_state[r_start[0]][r_start[1]] = ".."
-        # 6. Update the kings position if changed
-        if "K" in piece_moved:
-            if "w" in piece_moved:
-                self.white_king = end_sq
-            else:
-                self.black_king = end_sq
-        # 7. update the material score
-        self.update_material(piece_captured)
-        # 8. NOTE: Updating white_to_move is solely the Engine's responsibility
-        self.white_to_move = not(self.white_to_move)  # will change only at the end
-        return True
+        self.board_state.apply_move(move)
+
+        # 5. Update the kings position
+        self.update_kings_position(move.end_sq, move.piece_moved)
+
+        # 6. Update the material score
+        if move.piece_captured:
+            self.update_material(move.piece_captured)
+          # Handle promotions (Subtract the pawn, add the promoted piece)
+        if move.promoted_to:
+            self.update_material(move.piece_moved)
+            self.update_material(move.promoted_to, add=True)
+        
+        # 7. NOTE: Updating white_to_move is solely the Engine's responsibility
+        self.white_to_move = not(self.white_to_move) 
+
+        return
 
     # ---- Helpers ----
-    # Stores the updated king's position
     def update_kings_position(self, location:tuple[int,int],piece:str):
+        """
+        @brief Updates the engine's internal trackers for the kings' locations.
+    
+        @details 
+        Filters out non-king pieces automatically. If the piece is a King, it updates the 
+        respective tracking variable (`self.white_king` or `self.black_king`) to the new location. 
+        Crucial for efficiently calculating checks and pins without scanning the board for the king.
+    
+        @param location The (row, col) tuple representing the king's new square.
+        @param piece The string representation of the piece (e.g., "wK", "bK").
+        @return None
+        """
+        if not piece: return
         if "K" in piece:
             if 'b' in piece:
                 self.black_king = location
             elif 'w' in piece:
                 self.white_king = location
-    # To get the kings position which can move in this turn
+    # 
     def current_kings_position(self) -> tuple[int,int]:
+        """
+        @brief Retrieves the board coordinates of the current player's King.
+    
+        @details 
+        Relies on `self.white_to_move` to determine which king's position to return. 
+        Used heavily during move generation to pass the active king's location to ray-casting 
+        and check-validation algorithms.
+    
+        @return tuple[int, int] The (row, col) coordinates of the active player's king.
+        """
         if self.white_to_move:
             return self.white_king
         else:
             return self.black_king
-    # To predict if the color has a valid move to play or not
+    # 
     def has_any_legal_moves(self) -> bool:
+        """
+        @brief Determines if the current player has any valid moves available.
+    
+        @details 
+        Scans the board for pieces matching the current player's color and generates 
+        their strict-legal moves (moves that do not leave/put the king in check). 
+        Implements an early exit: the moment one legal move is found, it halts and returns True. 
+        If this returns False, the game state is either Checkmate or Stalemate.
+    
+        @calls rules.get_move_suggestions()
+        @return bool True if at least one strictly legal move exists, False otherwise.
+        """
         own_color = "w" if self.white_to_move else "b"
         kings_pos = self.current_kings_position()
         for row in range(8):
             for col in range(8):
-                piece = self.game_state[row][col]
+                piece = self.board_state.get_selected_piece((row,col))
                 if piece == ".." or piece[0] != own_color:
                     continue
                 start_sq = (row, col)
-                legal_moves = self.rules.get_move_suggestions(start_sq, kings_pos, self.white_to_move, True)
+                legal_moves = self.rules.get_move_suggestions(start_sq, kings_pos, self.white_to_move, stop_early=True, check_castling=True, rights= self.castling_right)
                 if legal_moves:
                     return True
         return False
-    # To update the game_status
+    # 
     def evaluate_game_status(self):
+        """
+        @brief Evaluates the current state of the board to determine if the game has ended.
+    
+        @details 
+        Checks for terminal game conditions in the correct priority order:
+        1. Checkmate: The active player has no legal moves and their king is in check.
+        2. Stalemate: The active player has no legal moves but their king is safe.
+        3. 50-Move Rule: 100 half-moves (plies) have occurred without a capture (or pawn push).
+        If none of these conditions are met, the game is flagged as ongoing.
+    
+        @calls has_any_legal_moves()
+        @calls rules.king_in_check()
+        @return Game_status The current status of the game (e.g., ONGOING, WHITE_WINS, STALEMATE).
+        """
         # Checkmate/Stalemate
         if not self.has_any_legal_moves():
             king_sq = self.current_kings_position()
@@ -309,69 +318,140 @@ class Engine:
             return self.game_status
         self.game_status =  Game_status.ONGOING
         return self.game_status
-    # To update the pieces which have moved i.e update the castling rights
-    def rights_revoked_by(self, start_sq:tuple[int,int], piece_to_move:str, target_sq:tuple[int,int], piece_captured:str):
-        revoked = []
-        # White-pieces
-        if piece_to_move == "wK" and start_sq == (7,4):
-            revoked += ["white_king_side", "white_queen_side"]
-        elif piece_to_move == "wR" and start_sq == (7,7):
-            revoked.append("white_king_side")
-        elif piece_to_move == "wR" and start_sq == (7,0):
-            revoked.append("white_queen_side")
-        # Black-pieces
-        if piece_to_move == "bK" and start_sq == (0,4):
-            revoked += ["black_king_side", "black_queen_side"]
-        elif piece_to_move == "bR" and start_sq == (0,7):
-            revoked.append("black_king_side")
-        elif piece_to_move == "bR" and start_sq == (0,0):
-            revoked.append("black_queen_side")
-        # Captures:
-        if piece_captured == "wR" and target_sq == (7,7): revoked.append("white_king_side")
-        if piece_captured == "wR" and target_sq == (7,0): revoked.append("white_queen_side")
-        if piece_captured == "bR" and target_sq == (0,7): revoked.append("black_king_side")
-        if piece_captured == "bR" and target_sq == (0,0): revoked.append("black_queen_side")
-        # Return
-        return tuple(r for r in revoked if getattr(self, r + "_rights"))  # only ones still True
-    # To update the material/score as game continues
-    def update_material(self,piece:str, promotion_or_undo:bool=False):
-        '''
-        @param:         piece:      piece_captured for normal captures
-                                    piece_promoted_to for promotions
-                        promotion:  True, if this move is a promotion or a undo, else False
-        '''
-        if piece == "..":
-            return
-        piece = piece[1]
-        material_value = PIECE_WEIGHTS[piece]
-        #   1. If its a promotion or a undo
-        if promotion_or_undo:
-            if self.white_to_move:
-                self.white_material += material_value
-            else:
-                self.black_material += material_value
-            color = "white" if self.white_to_move else "Black"
-            print(f"Gained by {color}: {piece}:{material_value}")
-            return
+    # 
+    def revoke_castling_rights(self, move: Move) -> list[str]:
+        """
+        @brief Identifies and revokes castling rights based on piece movement or captures.
+    
+        @details 
+        Analyzes a given move to see if it permanently disables castling. It checks:
+        - King moves from their starting squares (revokes both side rights).
+        - Rook moves from their starting squares (revokes that specific side's right).
+        - Captures occurring on a rook's starting square (revokes that specific side's right).
+        It strictly ensures that a right is only recorded as revoked if it was currently active, 
+        preventing duplicate revocations or flawed undo state restorations.
+    
+        @param move The Move object being analyzed.
+        @return list[str] A list of strings (e.g., "wK", "bQ") representing the exact rights revoked by this move.
+        """
+        revoked: list[str] = []
+        p_move = move.piece_moved
+        p_cap = move.piece_captured
+        start_sq = move.start_sq
+        end_sq = move.end_sq
         
-        #   2. If its a normal capture
-        if self.white_to_move:
-            self.black_material -= material_value
-        else:
-            self.white_material -= material_value
-        color = "Black" if self.white_to_move else "White"
-        print(f"Lost by {color}: {piece}:{material_value}")
+        # White-pieces
+        if p_move == "wK" and start_sq == HOME_SQUARES["wK"]:
+            # FIXED: Only revoke and record if the right actually existed!
+            if self.castling_right.white_king_side_rights:
+                self.castling_right.white_king_side_rights = False
+                revoked.append("wK")
+            if self.castling_right.white_queen_side_rights:
+                self.castling_right.white_queen_side_rights = False
+                revoked.append("wQ")
 
-'''
-Responsibilities:
-1. Move pieces in memory    
-2. Check if move being made is valid or not     
-3. Check for exceptions like pawn promo or en passant or King's safety
-4. NOTE: maintaing move_log_system is strictly this class's responsibility.
-Notes:
-- The co-ordinates for the game_state uses format: x -> row, y -> col   |   eg: [2][0] means 3rd row, 1st column
-'''
+        elif p_move == "wR" and start_sq == HOME_SQUARES["wKR"]:
+            if self.castling_right.white_king_side_rights:
+                self.castling_right.white_king_side_rights = False
+                revoked.append("wK")
+
+        elif p_move == "wR" and start_sq == HOME_SQUARES["wQR"]:
+            if self.castling_right.white_queen_side_rights:
+                self.castling_right.white_queen_side_rights = False
+                revoked.append("wQ")
+    
+        # Black-pieces
+        if p_move == "bK" and start_sq == HOME_SQUARES["bK"]:
+            if self.castling_right.black_king_side_rights:
+                self.castling_right.black_king_side_rights = False
+                revoked.append("bK")
+            if self.castling_right.black_queen_side_rights:
+                self.castling_right.black_queen_side_rights = False
+                revoked.append("bQ")
+
+        elif p_move == "bR" and start_sq == HOME_SQUARES["bKR"]:
+            if self.castling_right.black_king_side_rights:
+                self.castling_right.black_king_side_rights = False
+                revoked.append("bK")
+
+        elif p_move == "bR" and start_sq == HOME_SQUARES["bQR"]:
+            if self.castling_right.black_queen_side_rights:
+                self.castling_right.black_queen_side_rights = False
+                revoked.append("bQ")
+
+        # Captures: Safely guarded against p_cap being None
+        if p_cap == "wR" and end_sq == HOME_SQUARES["wKR"] and self.castling_right.white_king_side_rights:
+            self.castling_right.white_king_side_rights = False
+            revoked.append("wK") 
+        if p_cap == "wR" and end_sq == HOME_SQUARES["wQR"] and self.castling_right.white_queen_side_rights:
+            self.castling_right.white_queen_side_rights = False
+            revoked.append("wQ")
+        if p_cap == "bR" and end_sq == HOME_SQUARES["bKR"] and self.castling_right.black_king_side_rights:
+            self.castling_right.black_king_side_rights = False
+            revoked.append("bK")
+        if p_cap == "bR" and end_sq == HOME_SQUARES["bQR"] and self.castling_right.black_queen_side_rights:
+            self.castling_right.black_queen_side_rights = False
+            revoked.append("bQ")
+            
+        return revoked
+    # 
+    def update_material(self, piece: str | None, add: bool = False):
+        '''
+        @brief Explicitly adds or removes a piece's value from its owner's material pool.
+        @param piece: The string representation of the piece (e.g. "wQ", "bP")
+        @param add:   If True, adds value (Undo capture / Promote). If False, removes value (Capture / Lose Pawn).
+        '''
+        if not piece or piece == "..":
+            return
+
+        color = piece[0]
+        p_type = piece[1]
+        material_value = PIECE_WEIGHTS[p_type]
+        #
+        if color == 'w':
+            self.white_material += material_value if add else -material_value
+        else:
+            self.black_material += material_value if add else -material_value
+        #
+        action = "Gained" if add else "Lost"
+        full_color = "White" if color == 'w' else "Black"
+        print(f"{action} by {full_color}: {p_type}:{material_value}")
+
+    # ---- For Manager's Access ----
+    def is_enemy_piece(self,target_sq:tuple[int,int]) -> bool:
+        return self.board_state.is_enemy_piece(target_sq, self.white_to_move)
+
+    def is_empty_square(self,target_sq:tuple[int,int]) -> bool:
+        return self.board_state.is_empty_square(target_sq)
+
+    def get_move_suggestions(self, start_sq:tuple[int,int], stop_early:bool, check_castling:bool):
+        kings_pos = self.current_kings_position()
+        return self.rules.get_move_suggestions(start_sq, kings_pos, self.white_to_move, stop_early, check_castling, self.castling_right)
+    
 class Move_validator:
+    """
+    @class Move_validator
+    @brief The core rules engine responsible for chess move generation and validation.
+
+    @details 
+    This class acts as a decoupled validation layer. It evaluates the physical board 
+    state and historical move log to determine legal piece movements, answering the 
+    question of "what is allowed" without permanently altering the game state itself.
+
+    @responsibilities
+    1. Move Generation: Calculates pseudo-legal moves for all piece types based on board geometry.
+    2. Rule Enforcement: Validates complex edge cases (Castling rights, En Passant, Promotions).
+    3. King Safety: Filters pseudo-legal moves into strictly legal moves via temporary board simulations.
+
+    @architecture_notes
+    - State Mutation: Permanent piece movement is delegated to the `Game_board` system. 
+    This class only triggers temporary apply/revert cycles for check validation.
+    - History Tracking: Managing and storing move history is strictly delegated to the `Move_log` system.
+    - Coordinate System: Uses 2D matrix indexing (x, y) where:
+    `x` = Row (0-7, top-to-bottom)
+    `y` = Col (0-7, left-to-right)
+  Example: (2, 0) represents the 3rd row down, 1st column across.
+"""
     def __init__(self, board_state:'Game_board', move_log):
         self.board_state = board_state      # The board-mutation-system's instance.
         self.move_log = move_log            # The log-management-system's instance.
@@ -434,22 +514,6 @@ class Move_validator:
         legal_moves = self.pseudo_to_strict_legal(kings_position,white_to_move,moves,stop_early)
 
         return legal_moves
-    #
-    def is_pawn_promotion(self,
-        start_sq:tuple[int,int], 
-        target_sq:tuple[int,int], 
-        white_to_move:bool) -> bool:
-        '''
-        @param:     start_sq:   the square from where the piece is to be moved
-                    target_sq:  the square where the piece moves to 
-                    white_to_move: a boolean representing if it is white's turn to move or not
-        @return: True if is a pawn promotion, else False
-        '''
-        # Check-01, is a pawn selected ? 
-        if 'p' not in  self.board_state.get_selected_piece(start_sq):
-            return False
-        target_row ,target_col  = target_sq 
-        return target_row == 7 or target_row == 0          
 
     # --- Internal-Functions ---
     def get_sliding_moves(self, 
@@ -570,8 +634,7 @@ class Move_validator:
     #
     def king_in_check(self, 
         white_to_move: bool, 
-        kings_position: tuple[int,int], 
-        last_move: Move | None = None) -> bool:
+        kings_position: tuple[int,int]) -> bool:
         """
         @brief Evaluates if a given king is currently under attack (in check).
     
@@ -583,8 +646,6 @@ class Move_validator:
              
         @param white_to_move True if evaluating the White King, False for Black.
         @param kings_position Tuple (x, y) representing the King's location to check.
-        @param last_move The last executed Move object. (Not used here, but kept in 
-                         signature if required by parent interface).
     
         @return True if the King is attacked, False otherwise.
     
@@ -1097,120 +1158,130 @@ class Game_board:
             return 'w' in piece
 
 
-'''
-Responsibilities:
-1. At each move: store that moves details in a list/log
-2. Undo-Moves/Redo-Moves
-3. NOTE: updating white_to_move is the responsibility of the manager or move_system, this class will not be touching it.
-4. NOTE: move_log_system should just maintain the logs, the actual moving will be done by the move_system
-5. NOTE: A move_system contains a move_log_system. 
-6. NOTE: Move_log is a internal class -> meaning it is completely hidden to outside and only to be used by move_system
-'''
-from dataclasses import  dataclass
-@dataclass
-class Move_log_entry:
-    start_sq   :tuple[int,int]          # Square form where piece moved
-    end_sq     :tuple[int,int]          # Square to the piece moved to 
-    piece_moved:str                     # The piece that moved from start to end
-    captured   :str                     # The piece previously at end_sq
-    promoted_to:str = ""                # The piece the piece_moved got promoted into
-    en_passant:bool = False             # Was the last move an en-passant ? 
-    # All above are a "Move" object and will be replaced by 1 Move object later on.
-    revoked_rights: tuple[str, ...] = ()# For undo/redo to easily return/revoke rights of the pieces which castled last move
-    castled: str = ""                   # "" | "wK" | "wQ" | "bK" | "bQ"  — which side, which color
 class Move_log_system:
+    """
+    @class Move_log_system
+    @brief Manages the sequential history of moves, enabling undo/redo functionality and tracking draw conditions.
+    
+    @details 
+    This class acts as the historical record keeper for the chess engine. It strictly handles 
+    history state management and separates it from physical board manipulation. By maintaining 
+    an active stack and a reverted stack, it allows for timeline navigation. It enforces 
+    the standard timeline branching rule (making a new move permanently clears the redo history). 
+    Additionally, it tracks state-dependent chess mechanics, such as the 50-move rule 
+    counter and immediate en-passant vulnerabilities.
+    
+    @note The 50-move counter currently uses a single-variable cache for undo operations. 
+          For perfect infinite undo history across multiple captures, this state should 
+          eventually be localized inside the Move_log_entry.
+          
+    @ivar undo_stack: list[Move_log_entry] The active timeline of moves played.
+    @ivar redo_stack: list[Move_log_entry] The timeline of reverted moves available to be redone.
+    @ivar moves_since_last_capture: int Counter tracking half-moves for the 50-move draw rule.
+    @ivar moves_since_last_capture_cache: int Single-step cache to restore the 50-move counter upon undo.
+    """
     def __init__(self):
-        self.undo_stack = []       # Everytime a move is made, it is stored in this 
-        self.redo_stack = []       # After every undo the popped entry is pushed into here   
+        self.undo_stack:list[Move_log_entry] = []       # Everytime a move is made, it is stored in this 
+        self.redo_stack:list[Move_log_entry] = []       # After every undo the popped entry is pushed into here   
         #
-        self.moves_since_last_capture = 0           # Used for the 50 move rule
-        self.moves_since_last_capture_cache = 0     # Once above has been set to 0 and we undo, there is no history of its last value, this is its last value
-    # To add the latest move to the log
+        self.moves_since_last_capture = 0           # Used for the 50-move rule (Draw condition)
+    # 
     def add_entry(self, 
-        start:tuple[int,int], 
-        end:tuple[int,int], 
-        moved:str, 
-        captured:str, 
-        promoted_to:str, 
-        was_en_passant:bool = False,
-        revoked:tuple[str,str] = (),
-        castled:str = ""):
+        move:Move,
+        revoked:list[str] | None = None):
+        """
+        @brief Logs a new move to the history and handles the 50-move rule state.
+        
+        @param move The executed Move object.
+        @param revoked List of castling rights revoked by this move.
+        """
+        if revoked is None:
+            revoked = []
+
+        # Check if a capture has been made or pawn has moved.
+        if move.piece_moved[1] == "p" or move.piece_captured:
+            self.moves_since_last_capture = 0
+        else:
+            self.moves_since_last_capture += 1
+
         # Add the new entry in undo_stack
-        entry = Move_log_entry(start,end,moved,captured,promoted_to,was_en_passant,revoked,castled)
+        entry = Move_log_entry(move,revoked, self.moves_since_last_capture)
         self.undo_stack.append(entry)
+
         # All new moves clear the redo_stack. [ Branching-Rule ]
         self.redo_stack.clear()
-        # Check if a capture has been made or not
-        if moved[1] != "p":
-            if captured == "..":
-                self.moves_since_last_capture += 1 
-            else:
-                self.moves_since_last_capture_cache = self.moves_since_last_capture
-                self.moves_since_last_capture = 0 
-
-    # ---- Function to provide information for move_system(to update game_state) ----
-    # Processes the undo request.
-    # Returns: (start_sq, end_sq,piece_moved, captured, promoted_to, was_en_passant) OR None if stack is empty
-    def process_undo(self) -> tuple[tuple[int, int], tuple[int, int], str, str, str, bool, tuple[str, ...], str] | None:
+    # 
+    def process_undo(self) -> Move_log_entry | None:
+        """
+        @brief Pops the most recent move to revert the game state.
+        @return The Move_log_entry to undo, or None if the stack is empty.
+        """
         # Check-01
         if not self.undo_stack:
             return None
-        # 1. Extract the data to use
-        entry = self.undo_stack.pop()
-        # 2. Save it for future use
-        self.redo_stack.append(entry)
+
+        # 2. Extract the data to use
+        entry:Move_log_entry = self.undo_stack.pop()
+
         # 3. Update the since_last_capture for if a capture was undone
-        if entry.piece_moved[1] != "p":
-            if entry.captured == "..":
-                self.moves_since_last_capture -= 1 
-            else:
-                self.moves_since_last_capture = self.moves_since_last_capture_cache
-        # 4. Return data
-        return (entry.start_sq, entry.end_sq, entry.piece_moved, entry.captured, entry.promoted_to, entry.en_passant,entry.revoked_rights,entry.castled)
-    # Process the redo request.
-    # Returns: (start_sq, end_sq,piece_moved, captured, promoted_to) OR None if stack is empty
-    def process_redo(self) -> tuple[tuple[int, int], tuple[int, int], str, str, str, bool, tuple[str, ...], str] | None:
+        self.moves_since_last_capture = 0
+        if self.undo_stack:
+            self.moves_since_last_capture = self.undo_stack[-1].moves_since_last_capture
+
+        # 4. Save it for future use
+        self.redo_stack.append(entry)
+
+        # 5. Return data
+        return (entry)
+    # 
+    def process_redo(self) -> Move_log_entry | None:
+        """
+        @brief Restores a previously undone move.
+        @return The Move_log_entry to redo, or None if the stack is empty.
+        """
         if not self.redo_stack:
             return None
+        
         # Extract info
-        entry = self.redo_stack.pop()
+        entry:Move_log_entry = self.redo_stack.pop()
+
+        #
+        self.moves_since_last_capture = entry.moves_since_last_capture
+
         # Push it back into the active history i.e self.undo_stack
         self.undo_stack.append(entry)
-        #
-        if entry.piece_moved[1] != "p":
-            if entry.captured == "..":
-                self.moves_since_last_capture += 1
-            else:
-                self.moves_since_last_capture_cache = self.moves_since_last_capture
-                self.moves_since_last_capture = 0 
+
         # Return the data to update game-state
-        return (entry.start_sq, entry.end_sq, entry.piece_moved,entry.captured, entry.promoted_to, entry.en_passant, entry.revoked_rights,entry.castled)
-    # Returns the data of the move at a specific index in logs
-    # Returns:  (start_sq, end_sq) OR None if stack is empty
-    def move_at_index(self,index):
-        if index >= len(self.undo_stack):
+        return (entry)
+    # 
+    def move_at_index(self, index: int) -> Move | None:
+        """
+        @brief Retrieves a specific Move object from the undo stack.
+        @return The Move object at the given index, or None if out of bounds.
+        """
+        if index < 0 or index >= len(self.undo_stack):
             return None
-        move = self.undo_stack[index]
-        start = move.start_sq
-        end = move.end_sq
-        return (start,end)
-    # Processes if its on a en-passant possible row, and then returns last move if it is
-    # Returns:  (start_sq, end_sq) OR None if the piece is not at rows 4 or 5
-    def get_last_move_for_enpassant(self, start_row):
+        
+        return self.undo_stack[index].move
+    # 
+    def get_last_move_for_enpassant(self, start_row: int) -> Move | None:
+        """
+        @brief Fetches the immediate previous move, but only if the evaluating 
+               pawn is situated on a valid en-passant attack row (rank 4 or 5).
+               
+        @param start_row The row index (0-7) of the attacking pawn.
+        @return The last Move object if criteria are met, otherwise None.
+        """
         if start_row not in (3, 4):
             return None
         last_index = len(self.undo_stack) - 1
         return self.move_at_index(last_index)
-    # Checks if the last move was an en-passant or not and returns a bool
+    # 
     def was_last_move_en_passant(self) -> bool:
+        """
+        @brief Checks if the most recent move in history was an en-passant capture.
+        """
         if not self.undo_stack:
             return False
-        return self.undo_stack[-1].en_passant
-    # Checks if a piece has moved from its starting square or not returns a bool
-    def has_piece_moved_from_original_square(self, starting_sq:tuple[int,int]) -> bool: 
-        if not self.undo_stack:
-            return False
-        for entry in self.undo_stack:
-            if starting_sq == entry.start_sq:
-                return True
-        return False
+        return self.undo_stack[-1].move.is_enpassant
+# 

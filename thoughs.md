@@ -13,7 +13,7 @@ in generate_pawn_moves:         It is being deduced that the last move was a dou
 All generation functions now generate full - proper 'Moves' and return them.
 Generate_pawn_valid_moves       -> now includes all cases en-passant, promotion
 Generate_king_valid_moves       -> now includes all cases castling
-- **Todo**      Update the is_castling_allowed and other functions used by generation functions to use the cache'd data.
+- **Todo**      Update the is_castling_allowed and other functions used by generation functions to use the cache'd datam.
 
 2. 
 Now board mutation is done by only 2 functions apply_move and revert_move, TODO: update the board mutation everywhere to this 
