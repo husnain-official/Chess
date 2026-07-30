@@ -211,6 +211,39 @@ class Board_visuals:
 
             # Draw the actual chess piece image
             self.screen.blit(self.images[piece], rect)
+    #
+    def draw_pause_menu(self):
+        '''
+        @use:    Draws a dimmed overlay and shows a "PAUSED" message 
+                 with instructions on how to resume.
+        @param:  None
+        '''
+        board_px = self.sq_size * self.dimension
+
+        # 1. Dim the whole board
+        overlay = pygame.Surface((board_px, board_px), pygame.SRCALPHA)
+        overlay.fill((0, 0, 0, 180)) # Slightly darker alpha for the pause menu
+        self.screen.blit(overlay, (self.eval_bar_width, 0))
+
+        # 2. Setup fonts (Main title and smaller subtitle)
+        main_font = pygame.font.SysFont("Arial", self.sq_size, bold=True)
+        sub_font = pygame.font.SysFont("Arial", self.sq_size // 2, bold=False)
+
+        # 3. Render the text surfaces
+        main_text_surface = main_font.render("PAUSED", True, pygame.Color("white"))
+        sub_text_surface = sub_font.render("Press 'P' or 'ESC' to resume", True, pygame.Color("lightgray"))
+        
+        # 4. Position the text dynamically
+        center_x = self.eval_bar_width + (board_px // 2)
+        center_y = board_px // 2
+        
+        # Shift main text UP slightly, and sub text DOWN slightly
+        main_rect = main_text_surface.get_rect(center=(center_x, center_y - (self.sq_size // 3)))
+        sub_rect = sub_text_surface.get_rect(center=(center_x, center_y + (self.sq_size // 3)))
+
+        # 5. Blit both text surfaces to the screen
+        self.screen.blit(main_text_surface, main_rect)
+        self.screen.blit(sub_text_surface, sub_rect)
 
     #   ---- Translation-Role ----
     def from_pixels_to_square(self,location:tuple[int,int]) -> tuple[int,int]:

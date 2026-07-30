@@ -7,21 +7,24 @@ from Front_end.board import Board_visuals
 # 1. Initillization
 screen_eval_bar_wirdth = 15                 # Can be increased, but images resolution must be increased then as well 
 screen_height = 512 
-screen_wirdth = screen_height + screen_eval_bar_wirdth 
+screen_width = screen_height + screen_eval_bar_wirdth 
 dimensions = 8                              # Board is 8x8 squares
 square_size = screen_height // 8
 images = {}                                 # To store the images of pieces
 
 pygame.init()                               # Boots up all pygames modules
-screen = pygame.display.set_mode((screen_wirdth,screen_height))
+screen = pygame.display.set_mode((screen_width,screen_height))
 pygame.display.set_caption("Chess")
 # Note to self: explore all the options of pygame.display.set/
 
 # A clock to control framerate, whatever that means
 clock = pygame.time.Clock()
 
+
 # 2. Game Loop
 def main():
+    app = App(screen, screen_width, screen_height)
+    app.display_menu()
     manager = Game_manager(screen,square_size,dimensions)
     manager.game_UI.load_images()   # We load images just once
     running = True
@@ -33,6 +36,13 @@ def main():
         for event in pygame.event.get():
             if event.type == pygame.QUIT:               # If the user clicks the window's 'X'
                 running = False
+            # "PAUSED"  |   System-state.
+            if manager.system_state == "PAUSED":
+                if event.type == pygame.KEYDOWN:
+                    if event.key == pygame.K_PAUSE or event.key == pygame.K_ESCAPE or event.key == pygame.K_p:
+                        manager.manage_pause() 
+                continue
+            
             if manager.system_state != "RUNNING" and manager.system_state != "PROMOTION":
                 continue
             ''' ----------  mouse  ---------- '''
@@ -53,6 +63,8 @@ def main():
                     manager.manage_right_arrow()
                 elif event.key == pygame.K_LEFT:
                     manager.manage_left_arrow()
+                elif event.key == pygame.K_PAUSE or event.key == pygame.K_ESCAPE or event.key == pygame.K_p:
+                    manager.manage_pause() 
 
         # II.   Game Logic ()
         game_state = manager.engine.board_state.board
@@ -60,6 +72,10 @@ def main():
         # III.  Rendering (Output)
         manager.game_UI.draw_game_state(game_state,manager.suggestions, white_perc= manager.eval_perc[0], black_perc= manager.eval_perc[1])
         game_status = manager.engine.game_status
+        # ------------- PAUSE OVERLAY -------------
+        if manager.system_state == "PAUSED":
+                    manager.game_UI.draw_pause_menu()
+        # ------------- OTHER OVERLAYS -------------
         if manager.system_state == "PROMOTION":
             manager.game_UI.draw_promotion_pieces(manager.to_overlap,manager.pieces,location)
         elif  game_status == manager.engine.game_status.WHITE_WINS:
@@ -95,7 +111,7 @@ class Game_manager:
         self.engine = Engine()
         self.game_UI = Board_visuals(screen, square_size, dimension)
         # System-state  variables
-        self.system_state = "RUNNING" # "Promotion" for pawn-promotion, "Pause" for pause
+        self.system_state = "RUNNING" # "PROMOTION", "FINISHED", "PAUSED"
         # Input-flow    variables 
         self.matches:list[Move] = []
         self.clicks_history = []     # To keep a temporary click log
@@ -110,7 +126,7 @@ class Game_manager:
         # Get square selected
         selected_sq = self.game_UI.from_pixels_to_square(location)
         # Check-01  |   Clicks on eval-bar
-        if not selected_sq:
+        if not selected_sq or self.system_state == "PAUSED":
             return
         # Finish-02 |   Is this a pawn promotion completion ?
         if self.system_state == "PROMOTION":
@@ -164,24 +180,37 @@ class Game_manager:
                 self.system_state = "PROMOTION"
                 self.to_overlap,self.pieces = self.game_UI.get_pawn_promotion_visual_squares(self.clicks_history[1],self.engine.white_to_move)
                 self.game_UI.draw_promotion_pieces(self.to_overlap,self.pieces,location)
-                # Now next left_click should complete this promotion, and clean the input history, but calculating which piece was selected is difficult, no idea yet
                 return
         #   Alt     |   A valid move.
             self.engine.confirm_move(self.matches[0])
             self.eval_perc = self.engine.get_eval_percentages()
             print(f"DEBUG: White Score (A) = {self.eval_perc[0]}, Black Score (B) = {self.eval_perc[1]}")
             self.engine.evaluate_game_status()
+            if self.engine.game_status != self.engine.game_status.ONGOING:
+                self.system_state = "FINISHED"
             print(self.clicks_history)
         # Finish-01 |   Clean the input history
             self.clean_inputs()
         
     def manage_left_arrow(self):
+        if self.system_state != "RUNNING":
+            return
         self.engine.undo_move()
         self.eval_perc = self.engine.get_eval_percentages()
 
     def manage_right_arrow(self):
+        if self.system_state != "RUNNING":
+            return
         self.engine.redo_move()
         self.eval_perc = self.engine.get_eval_percentages()
+
+    def manage_pause(self):
+        # First Check if the system-state is already pause, if it is, return to "RUNNING"
+        print("SYSTEM IS PAUSED/UNPAUSED")
+        if self.system_state == "PAUSED":
+            self.system_state = "RUNNING"
+            return
+        self.system_state = "PAUSED"
 
     #   ---- Helpers ----
     def is_a_deselect(self, sq_selected:tuple[int,int]) -> bool:
@@ -197,7 +226,259 @@ class Game_manager:
     def add_move_to_input_history(self, sq_selected:tuple[int,int]):
         self.sq_selected = sq_selected
         self.clicks_history.append(self.sq_selected)
-   
+
+
+class App:
+    def __init__(self, screen, width: int, height: int):
+        self.screen = screen
+        self.width = width
+        self.height = height
+        # Map options to their respective functions
+        self.menu_options = [
+            ("2 Player Game", self.start_2_player),
+            ("Player vs Engine", self.start_1_player),
+            ("Quit Game", self.exit_game)
+        ]
+        self.selected_index = 0
+        self.clock = pygame.time.Clock()
+
+    # ---- Main-Functions ---- 
+                  
+    def start_2_player(self):
+        # Call transition screen for 3 seconds with "Starting"
+        self.starting_screen("Starting", 3)
+        print("Starting 2 Player Game...")
+
+    def start_1_player(self):
+        # Call transition screen for 5 seconds with "Generating"
+        self.starting_screen("Generating", 5)
+        print("Starting Game against Engine...")
+
+    def exit_game(self):
+        pygame.quit()
+        sys.exit()
+
+    # ---- Helpers ---- 
+    def starting_screen(self, base_text: str, duration_sec: int):
+        """
+        Creates a blurred and dimmed transition screen with animated text.
+        """
+        # 1. Capture the exact current frame of the menu
+        current_screen = self.screen.copy()
+        
+        # 2. Create a fast blur effect by scaling down and back up
+        small_surface = pygame.transform.smoothscale(current_screen, (self.width // 4, self.height // 4))
+        blurred_bg = pygame.transform.smoothscale(small_surface, (self.width, self.height))
+        
+        # 3. Dim the blurred background with a semi-transparent overlay[cite: 1]
+        overlay = pygame.Surface((self.width, self.height), pygame.SRCALPHA)
+        overlay.fill((0, 0, 0, 160)) 
+        blurred_bg.blit(overlay, (0, 0))
+        
+        # 4. Setup fonts and colors
+        font = pygame.font.SysFont("Arial", 48, bold=True)
+        # Give distinct colors for each mode
+        text_color = pygame.Color("springgreen") if base_text == "Starting" else pygame.Color("cyan")
+        
+        start_time = pygame.time.get_ticks()
+        end_time = start_time + (duration_sec * 1000)
+        
+        # 5. Animation loop
+        while pygame.time.get_ticks() < end_time:
+            current_time = pygame.time.get_ticks()
+            elapsed_ms = current_time - start_time
+            
+            # Allow the system to process events to prevent "Not Responding" freezes[cite: 2]
+            for event in pygame.event.get():
+                if event.type == pygame.QUIT:
+                    self.exit_game()
+            
+            # Calculate dot animation: cycles between 0 to 3 dots every 400 milliseconds
+            dot_count = (elapsed_ms // 400) % 4
+            # Add spaces between dots as requested: "Starting . . ."
+            dots = " ." * dot_count 
+            display_text = f"{base_text}{dots}"
+            
+            # Draw the static blurred/dimmed background
+            self.screen.blit(blurred_bg, (0, 0))
+            
+            # Render the animated text and center it
+            text_surface = font.render(display_text, True, text_color)
+            text_rect = text_surface.get_rect(center=(self.width // 2, self.height // 2))
+            self.screen.blit(text_surface, text_rect)
+            
+            # Output the frame to the screen[cite: 2]
+            pygame.display.flip()
+            self.clock.tick(30)
+    #
+    def display_menu(self):
+            """
+            Entry point for the game. Displays an interactive menu with keyboard 
+            and mouse support, utilizing highlighted boundaries for selection.
+            Includes an interactive background board that highlights on mouse hover,
+            unless the cursor is currently over a menu option or outside the window.
+            Now dynamically loads a random background image from the './Assets' folder.
+            """
+            import os
+            import random
+            
+            # Set up fonts mimicking the Arial usage in the original UI
+            title_font = pygame.font.SysFont("Arial", 56, bold=True)
+            option_font = pygame.font.SysFont("Arial", 32, bold=True)
+            
+            running = True
+            
+            # Pre-selected color for the background square hover effect (Blue tint with alpha)
+            hover_bg_color = (100, 150, 200, 120) 
+            
+            # --- NEW: Random Background Image Logic ---
+            bg_image = None
+            assets_dir = "./Assets"
+            try:
+                # Scan the directory and filter for standard image extensions
+                valid_extensions = ('.png', '.jpg', '.jpeg')
+                images = [f for f in os.listdir(assets_dir) if f.lower().endswith(valid_extensions)]
+                
+                if images:
+                    # Pick a random image from the folder
+                    chosen_image = random.choice(images)
+                    img_path = os.path.join(assets_dir, chosen_image)
+                    
+                    # Load and scale the image to perfectly fit the screen window dimensions
+                    loaded_img = pygame.image.load(img_path).convert()
+                    bg_image = pygame.transform.scale(loaded_img, (self.width, self.height))
+            except (FileNotFoundError, pygame.error) as e:
+                print(f"Warning: Could not load background image from Assets folder. {e}")
+                # bg_image remains None; the game will fall back to the solid color
+            # ------------------------------------------
+    
+            while running:
+                # 1. State Updates
+                mouse_pos = pygame.mouse.get_pos() # Get mouse input
+                mouse_in_window = pygame.mouse.get_focused() # True if mouse is inside the window
+                
+                # Pre-calculate button rectangles to know if the mouse is hovering over them
+                button_rects = []
+                button_width, button_height = 280, 50
+                start_y = self.height // 2 - 20
+                
+                for i in range(len(self.menu_options)):
+                    rect = pygame.Rect(
+                        (self.width // 2) - (button_width // 2),
+                        start_y + (i * 70),
+                        button_width,
+                        button_height
+                    )
+                    button_rects.append(rect)
+                    
+                # Flag to check if cursor is over any menu option (only valid if mouse is in window)
+                is_hovering_option = mouse_in_window and any(rect.collidepoint(mouse_pos) for rect in button_rects)
+    
+                # 2. Input Handling
+                for event in pygame.event.get():
+                    # Handle window close
+                    if event.type == pygame.QUIT:
+                        self.exit_game()
+                        
+                    # Keyboard Navigation
+                    if event.type == pygame.KEYDOWN:
+                        if event.key == pygame.K_UP:
+                            # Move up, wrapping around to the bottom if necessary
+                            self.selected_index = (self.selected_index - 1) % len(self.menu_options)
+                        elif event.key == pygame.K_DOWN:
+                            # Move down, wrapping around to the top
+                            self.selected_index = (self.selected_index + 1) % len(self.menu_options)
+                        elif event.key == pygame.K_RETURN:
+                            # Execute the function tied to the selected option
+                            self.menu_options[self.selected_index][1]()
+                            return 
+                            
+                    # Mouse Click
+                    if event.type == pygame.MOUSEBUTTONDOWN:
+                        if event.button == 1 and mouse_in_window:  # Left-click
+                            for i, rect in enumerate(button_rects):
+                                if rect.collidepoint(mouse_pos):
+                                    self.menu_options[i][1]()
+                                    return
+    
+                # 3. Render Background
+                if bg_image:
+                    # Blit the randomly chosen image to the background
+                    self.screen.blit(bg_image, (0, 0))
+                else:
+                    # Fallback to dark slate base if image loading failed
+                    self.screen.fill((35, 35, 45))  
+                
+                # Draw a subtle background pattern with the new mouse hover feature
+                sq_size = self.height // 8  # Use height to calculate square size, as width includes eval bar
+                
+                for row in range(8):
+                    for col in range(8):
+                        bg_rect = pygame.Rect(col * sq_size, row * sq_size, sq_size, sq_size)
+                        
+                        # Check for hover using the mouse_pos snapshot, strictly when inside window and NOT over an option
+                        if mouse_in_window and not is_hovering_option and bg_rect.collidepoint(mouse_pos):
+                            # Draw the pre-selected highlight color for the hovered square
+                            hover_surface = pygame.Surface((sq_size, sq_size), pygame.SRCALPHA) 
+                            hover_surface.fill(hover_bg_color)
+                            self.screen.blit(hover_surface, bg_rect.topleft)
+                            
+                        elif (row + col) % 2 == 0:
+                            # Draw the standard subtle checkerboard overlay (darkens the background image nicely)
+                            overlay = pygame.Surface((sq_size, sq_size), pygame.SRCALPHA) 
+                            overlay.fill((20, 20, 30, 80)) 
+                            self.screen.blit(overlay, bg_rect.topleft)
+    
+                # 4. Render Title
+                # Use a slight drop shadow for the title so it stands out against diverse image backgrounds
+                title_text_shadow = title_font.render("CHESS", True, pygame.Color("black"))
+                title_text = title_font.render("CHESS", True, pygame.Color("gold"))
+                
+                # Center the title nicely on the screen
+                title_rect = title_text.get_rect(center=(self.width // 2, self.height // 4))
+                shadow_rect = title_text_shadow.get_rect(center=(self.width // 2 + 3, self.height // 4 + 3))
+                
+                self.screen.blit(title_text_shadow, shadow_rect) # Draw shadow first
+                self.screen.blit(title_text, title_rect)         # Draw main text over it
+    
+                # 5. Render Menu Options
+                for i, (text, func) in enumerate(self.menu_options):
+                    rect = button_rects[i]  # Use the pre-calculated rect
+                    
+                    # Check for hover using the mouse_pos snapshot, strictly when inside window
+                    is_hovered = mouse_in_window and rect.collidepoint(mouse_pos)
+                    
+                    # Sync keyboard selection visually if the mouse is hovering
+                    if is_hovered:
+                        self.selected_index = i
+                        
+                    is_selected = (self.selected_index == i)
+    
+                    # Draw base button color (lighter if selected) - Added slight transparency to let image peek through
+                    btn_color = (70, 70, 90, 230) if is_selected else (45, 45, 60, 230)
+                    
+                    # Create a surface to support alpha/transparency on buttons
+                    btn_surface = pygame.Surface((rect.width, rect.height), pygame.SRCALPHA)
+                    pygame.draw.rect(btn_surface, btn_color, btn_surface.get_rect(), border_radius=8)
+                    self.screen.blit(btn_surface, rect.topleft)
+    
+                    # Highlight boundaries for the selected/hovered option
+                    if is_selected:
+                        # Gold border matching the pawn promotion hover highlight style
+                        pygame.draw.rect(self.screen, (255, 215, 0), rect, width=3, border_radius=8)
+    
+                    # Draw the button text
+                    text_color = pygame.Color("white") if not is_selected else (255, 215, 0)
+                    text_surface = option_font.render(text, True, text_color)
+                    text_rect = text_surface.get_rect(center=rect.center)
+                    self.screen.blit(text_surface, text_rect)
+    
+                # Update the full display surface to the screen
+                pygame.display.flip()
+                
+                # Control framerate
+                self.clock.tick(30)
+        
 
 if __name__ == "__main__":
     main()

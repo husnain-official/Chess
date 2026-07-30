@@ -222,6 +222,58 @@ class Engine:
         self.white_to_move = not(self.white_to_move) 
 
         return
+    #
+     # ---- Cloning (for search/bot use, must never share mutable state with the original) ----
+    def clone(self) -> 'Engine':
+        """
+        @brief Creates a fully independent copy of the engine's current state.
+
+        @details Intended for a search-based bot: it can run apply_move/revert_move on the
+                 clone's board as many times as it wants, mutate the clone's rights/log, etc.,
+                 with zero risk of corrupting the live game the manager is displaying.
+
+                 Board array and castling rights are copied by value (both are mutated in place
+                 elsewhere in the engine, so the clone needs its own independent copies).
+                 The move log's stacks are shallow-copied at the list level only: individual
+                 Move_log_entry/Move objects are never mutated in place anywhere in this codebase
+                 (only appended or popped), so it's safe for the clone and the original to share
+                 the same entry objects - only the two list containers need to be distinct.
+
+        @return A new Engine instance at the exact same position, fully decoupled from self.
+        """
+        new_engine = Engine()
+
+        # 1. Scalar state - plain values, safe to copy directly
+        new_engine.game_status = self.game_status
+        new_engine.white_to_move = self.white_to_move
+        new_engine.white_king = self.white_king
+        new_engine.black_king = self.black_king
+        new_engine.starting_material = self.starting_material
+        new_engine.white_material = self.white_material
+        new_engine.black_material = self.black_material
+
+        # 2. Castling rights - a new instance, so flipping a right on the clone can never
+        #    leak back and flip it on the original.
+        new_engine.castling_right = Castling_rights(
+            white_king_side_rights=self.castling_right.white_king_side_rights,
+            white_queen_side_rights=self.castling_right.white_queen_side_rights,
+            black_king_side_rights=self.castling_right.black_king_side_rights,
+            black_queen_side_rights=self.castling_right.black_queen_side_rights,
+        )
+
+        # 3. Board - each row must be its own list, or Game_board.apply_move on the clone
+        #    would mutate the exact same rows the original's board_state points at.
+        new_engine.board_state.board = [row.copy() for row in self.board_state.board]
+
+        # 4. Move log - copy the stacks themselves, not their contents (see docstring).
+        new_engine.logs.undo_stack = self.logs.undo_stack.copy()
+        new_engine.logs.redo_stack = self.logs.redo_stack.copy()
+        new_engine.logs.moves_since_last_capture = self.logs.moves_since_last_capture
+
+        # 5. new_engine.rules was already built inside Engine() above, pointing at
+        #    new_engine's own board_state/logs - nothing left to rewire.
+
+        return new_engine
 
     # ---- Helpers ----
     def update_kings_position(self, location:tuple[int,int],piece:str):
