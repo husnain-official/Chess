@@ -1,4 +1,4 @@
-from chess_engine import Engine,Move
+from Engine.chess_engine import Engine,Move
 import math,random
 class Bot:
     def __init__(self, depth:int = 3):
@@ -76,13 +76,13 @@ class Bot:
             kings_position = self.engine.current_kings_position()
             if self.engine.rules.king_in_check(self.engine.white_to_move, kings_position):
                 # Checkmate: Return a massive score favoring the winning side
-                score  = -99999 if self.white_to_move else 99999
+                score  = -99999 if self.engine.white_to_move else 99999
             # Stalemate
             return 0 
 
         # Base_Case-02  |   We reached the bottom of our search tree
         if depth == 0:
-            return self._evaluate_board(self.engine)
+            return self._evaluate_board()
 
         # Recursive_Case|   Get the hightest rated move, with depth - 1
         if self.engine.white_to_move:

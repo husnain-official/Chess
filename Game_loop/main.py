@@ -2,6 +2,7 @@ import pygame
 import sys
 from Engine.chess_engine import Engine, Move
 from Front_end.board import Board_visuals
+from Engine.chess_bot import Bot
 
 
 # 1. Initillization
@@ -23,10 +24,9 @@ clock = pygame.time.Clock()
 
 # 2. Game Loop
 def main():
-    app = App(screen, screen_width, screen_height)
+    app = App(screen, screen_width, screen_height, square_size, dimensions)
     app.display_menu()
-    manager = Game_manager(screen,square_size,dimensions)
-    manager.game_UI.load_images()   # We load images just once
+    app.manager.game_UI.load_images()   # We load images just once
     running = True
     '''                                                                                                     '''
     while(running):
@@ -37,18 +37,18 @@ def main():
             if event.type == pygame.QUIT:               # If the user clicks the window's 'X'
                 running = False
             # "PAUSED"  |   System-state.
-            if manager.system_state == "PAUSED":
+            if app.manager.system_state == "PAUSED":
                 if event.type == pygame.KEYDOWN:
                     if event.key == pygame.K_PAUSE or event.key == pygame.K_ESCAPE or event.key == pygame.K_p:
-                        manager.manage_pause() 
+                        app.manager.manage_pause() 
                 continue
             
-            if manager.system_state != "RUNNING" and manager.system_state != "PROMOTION":
+            if app.manager.system_state != "RUNNING" and app.manager.system_state != "PROMOTION":
                 continue
             ''' ----------  mouse  ---------- '''
             if event.type == pygame.MOUSEBUTTONDOWN:    # True when a button(mouse) is pressed
                 if event.button == 1:        # Left-click
-                   manager.manage_left_click(location)
+                   app.manager.manage_left_click(location)
 
                 elif event.button == 3:       # Right-click
                     pass
@@ -60,41 +60,41 @@ def main():
             # To check for "pause", "escape", K_UP, K_LEFT
             if event.type == pygame.KEYDOWN:
                 if  event.key == pygame.K_RIGHT:
-                    manager.manage_right_arrow()
+                    app.manager.manage_right_arrow()
                 elif event.key == pygame.K_LEFT:
-                    manager.manage_left_arrow()
+                    app.manager.manage_left_arrow()
                 elif event.key == pygame.K_PAUSE or event.key == pygame.K_ESCAPE or event.key == pygame.K_p:
-                    manager.manage_pause() 
+                    app.manager.manage_pause() 
 
         # II.   Game Logic ()
-        game_state = manager.engine.board_state.board
+        game_state = app.manager.engine.board_state.board
 
         # III.  Rendering (Output)
-        manager.game_UI.draw_game_state(game_state,manager.suggestions, white_perc= manager.eval_perc[0], black_perc= manager.eval_perc[1])
-        game_status = manager.engine.game_status
+        app.manager.game_UI.draw_game_state(game_state,app.manager.suggestions, white_perc= app.manager.eval_perc[0], black_perc= app.manager.eval_perc[1])
+        game_status = app.manager.engine.game_status
         # ------------- PAUSE OVERLAY -------------
-        if manager.system_state == "PAUSED":
-                    manager.game_UI.draw_pause_menu()
+        if app.manager.system_state == "PAUSED":
+                    app.manager.game_UI.draw_pause_menu()
         # ------------- OTHER OVERLAYS -------------
-        if manager.system_state == "PROMOTION":
-            manager.game_UI.draw_promotion_pieces(manager.to_overlap,manager.pieces,location)
-        elif  game_status == manager.engine.game_status.WHITE_WINS:
-            king_sq = manager.engine.black_king
-            manager.game_UI.draw_checkmate(king_sq,manager.engine.white_to_move)
-        elif game_status == manager.engine.game_status.BLACK_WINS:
-            king_sq = manager.engine.white_king
-            manager.game_UI.draw_checkmate(king_sq,manager.engine.white_to_move)
-        elif game_status == manager.engine.game_status.STALEMATE:
-            manager.game_UI.draw_stalemate()
-        elif game_status == manager.engine.game_status.DRAW_INSUFFICIENT_MATERIAL:
+        if app.manager.system_state == "PROMOTION":
+            app.manager.game_UI.draw_promotion_pieces(app.manager.to_overlap,app.manager.pieces,location)
+        elif  game_status == app.manager.engine.game_status.WHITE_WINS:
+            king_sq = app.manager.engine.black_king
+            app.manager.game_UI.draw_checkmate(king_sq,app.manager.engine.white_to_move)
+        elif game_status == app.manager.engine.game_status.BLACK_WINS:
+            king_sq = app.manager.engine.white_king
+            app.manager.game_UI.draw_checkmate(king_sq,app.manager.engine.white_to_move)
+        elif game_status == app.manager.engine.game_status.STALEMATE:
+            app.manager.game_UI.draw_stalemate()
+        elif game_status == app.manager.engine.game_status.DRAW_INSUFFICIENT_MATERIAL:
             draw_option = 1
-            manager.game_UI.draw_game_drawn(draw_option)
-        elif game_status == manager.engine.game_status.DRAW_50_MOVE:
+            app.manager.game_UI.draw_game_drawn(draw_option)
+        elif game_status == app.manager.engine.game_status.DRAW_50_MOVE:
             draw_option = 2
-            manager.game_UI.draw_game_drawn(draw_option)
-        elif game_status == manager.engine.game_status.DRAW_BY_REPETITION:
+            app.manager.game_UI.draw_game_drawn(draw_option)
+        elif game_status == app.manager.engine.game_status.DRAW_BY_REPETITION:
             draw_option = 3
-            manager.game_UI.draw_game_drawn(draw_option)
+            app.manager.game_UI.draw_game_drawn(draw_option)
             
     
         pygame.display.flip() 
@@ -106,12 +106,14 @@ def main():
     sys.exit()
 
 class Game_manager:
-    def __init__(self, screen, square_size:int, dimension: int):
+    def __init__(self, screen, square_size:int, dimension: int, mode:str|None=None):
         # Objects being used
         self.engine = Engine()
         self.game_UI = Board_visuals(screen, square_size, dimension)
+        self.bot = None # Not created unless game mode is "BOT"
         # System-state  variables
         self.system_state = "RUNNING" # "PROMOTION", "FINISHED", "PAUSED"
+        self.mode = mode    # "2_PLAYER", "BOT"
         # Input-flow    variables 
         self.matches:list[Move] = []
         self.clicks_history = []     # To keep a temporary click log
@@ -143,6 +145,8 @@ class Game_manager:
             self.clean_inputs()
             self.clean_promotion()
             self.system_state  = "RUNNING"
+            if self.mode == "BOT":
+                self.make_bot_move()
             return
         # Check-01  |   Is a enemy piece being selected.
         if len(self.clicks_history) == 0 and self.engine.is_enemy_piece(selected_sq):
@@ -191,6 +195,15 @@ class Game_manager:
             print(self.clicks_history)
         # Finish-01 |   Clean the input history
             self.clean_inputs()
+            if self.mode == "BOT":
+                self.make_bot_move()
+
+    def make_bot_move(self):
+        if not self.bot:
+            self.bot = Bot(depth = 3)
+        move = self.bot.choose_move(self.engine.clone())
+        if move:
+            self.engine.confirm_move(move)
         
     def manage_left_arrow(self):
         if self.system_state != "RUNNING":
@@ -229,7 +242,7 @@ class Game_manager:
 
 
 class App:
-    def __init__(self, screen, width: int, height: int):
+    def __init__(self, screen, width: int, height: int, square_size: int, dimensions: int):
         self.screen = screen
         self.width = width
         self.height = height
@@ -241,18 +254,21 @@ class App:
         ]
         self.selected_index = 0
         self.clock = pygame.time.Clock()
+        # Managing-Role
+        self.manager = Game_manager(screen,square_size,dimensions)
 
     # ---- Main-Functions ---- 
-                  
     def start_2_player(self):
         # Call transition screen for 3 seconds with "Starting"
         self.starting_screen("Starting", 3)
         print("Starting 2 Player Game...")
+        self.manager.mode = "2_PLAYER"
 
     def start_1_player(self):
         # Call transition screen for 5 seconds with "Generating"
         self.starting_screen("Generating", 5)
         print("Starting Game against Engine...")
+        self.manager.mode = "BOT"
 
     def exit_game(self):
         pygame.quit()
