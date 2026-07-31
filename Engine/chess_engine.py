@@ -50,18 +50,74 @@ CASTLE_ROOK_SQUARES = {
     "wK": ((7,7),(7,5)), "wQ": ((7,0),(7,3)),
     "bK": ((0,7),(0,5)), "bQ": ((0,0),(0,3)),
     }
-PIECE_WEIGHTS = {
-    "Q": 900, "R": 500, "B": 300,
-    "N": 300, "p": 100, "start": 3900
+MG_PIECE_VALUES = {
+    "p": 82, "N": 337, "B": 365,
+    "R": 477, "Q": 1025, "K": 0 
+    }
+EG_PIECE_VALUES = {
+    "p": 94, "N": 281, "B": 297, 
+    "R": 512, "Q": 936, "K": 0  
     }
 HOME_SQUARES = {
     "wK": (7,4),    "bK": (0,4),
     "wKR": (7,7),   "bKR": (0,7),
     "wQR": (7,0),   "bQR": (0,0)
     }
+PHASE_WEIGHTS = {
+    "p": 0, "K": 0,
+    "N": 1, "B": 1,
+    "R": 2, "Q": 4,
+    "start": 24, "..": 0
+}
+
+# ----------------------------------------  PSQ-Tables  ----------------------------------------
+# NOTE: Will be populated at modeule level, will use standard tables from resourses.py and format it to match the current format of the board and store here.
+MG_PSQT = {
+    "p": [],
+    "R": [],
+    "B": [],
+    "N": [],
+    "K": [],
+    "Q": [],
+}
+EG_PSQT = {
+    "p": [],
+    "R": [],
+    "B": [],
+    "N": [],
+    "K": [],
+    "Q": [],
+}
+def _populate_psqt():
+    """
+    Fills MG_PSQT / EG_PSQT with the raw tables from resources.py, exactly as printed —
+    no reordering needed at load time, since the row-flip happens per-lookup in
+    Engine.psqt_index(), not here. Runs once, at module import.
+    """
+    import Engine.resources as res
+    raw_mg = {"p": res.MG_PAWN, "N": res.MG_KNIGHT, "B": res.MG_BISHOP,
+              "R": res.MG_ROOK, "Q": res.MG_QUEEN,  "K": res.MG_KING}
+    raw_eg = {"p": res.EG_PAWN, "N": res.EG_KNIGHT, "B": res.EG_BISHOP,
+              "R": res.EG_ROOK, "Q": res.EG_QUEEN,  "K": res.EG_KING}
+    for ptype, table in raw_mg.items():
+        MG_PSQT[ptype] = table
+    for ptype, table in raw_eg.items():
+        EG_PSQT[ptype] = table
+_populate_psqt()
 
 # ----------------------------------------  Logic  ----------------------------------------
+'''                     Most-Recent-Changes
+    1.  Updating of phase_value, only in confirm_move, undo_move, redo_move.
+    2.  Update the clone function so that it also has the update phase_value.
+    3.  Replaced PIECE_WEIGHTS with  MG/EG_PIECE_VALUES, removed the previous values from init(), 
+    4.  Remove the update_material function and its calls
+    5.  Added evaluate function, update_phase_value()
+    6.  Added PSQT tables
+    7.  Added populate_psqt function, get psqt_index
+    8.  Update get_eval
 
+'''
+import math
 class Engine:
     def __init__(self):
         self.game_status = Game_status.ONGOING
@@ -71,9 +127,9 @@ class Engine:
         self.black_king = HOME_SQUARES["bK"]     
         self.castling_right = Castling_rights()
         # evaluation
-        self.starting_material = PIECE_WEIGHTS["start"]
-        self.white_material = PIECE_WEIGHTS["start"]
-        self.black_material = PIECE_WEIGHTS["start"]
+        self.phase_value = PHASE_WEIGHTS["start"]
+        self.white_material = 0
+        self.black_material = 0
         # sub-systems
         self.board_state = Game_board()             # Instance for board-mutation
         self.logs = Move_log_system()               # Instance for log-managment
@@ -107,14 +163,9 @@ class Engine:
         # 4. Update the logs
         self.logs.add_entry(move, revoked)
 
-        # 5. Update the material score
-        if move.piece_captured:
-            self.update_material(move.piece_captured)
-        # Handle promotions (Subtract the pawn, add the promoted piece)
-        if move.promoted_to:
-            self.update_material(move.piece_moved)
-            self.update_material(move.promoted_to, add=True)
-
+        # 5. Update the evaluation
+        self.update_phase_value(piece= move.piece_captured, promoted_to=move.promoted_to)
+        
         # 6. Update the turn to move
         self.white_to_move = not(self.white_to_move)  # will change only at the end
 
@@ -159,12 +210,8 @@ class Engine:
         # 5. Update the kings position if changed
         self.update_kings_position(move.start_sq, move.piece_moved)
                 
-        # 6. update the material score
-        if move.piece_captured:
-            self.update_material(move.piece_captured,add = True)
-        if move.promoted_to:
-            self.update_material(move.promoted_to)
-            self.update_material(move.piece_moved, add=True)
+        # 6. update the evalutaion
+        self.update_phase_value(piece=move.piece_captured, is_undo=True, promoted_to=move.promoted_to)
 
         # 7. NOTE: Updating white_to_move is solely the Engine's responsibility
         self.white_to_move = not(self.white_to_move) 
@@ -210,13 +257,8 @@ class Engine:
         # 5. Update the kings position
         self.update_kings_position(move.end_sq, move.piece_moved)
 
-        # 6. Update the material score
-        if move.piece_captured:
-            self.update_material(move.piece_captured)
-          # Handle promotions (Subtract the pawn, add the promoted piece)
-        if move.promoted_to:
-            self.update_material(move.piece_moved)
-            self.update_material(move.promoted_to, add=True)
+        # 6. Update the evaluation
+        self.update_phase_value(piece= move.piece_captured, promoted_to=move.promoted_to)
         
         # 7. NOTE: Updating white_to_move is solely the Engine's responsibility
         self.white_to_move = not(self.white_to_move) 
@@ -248,9 +290,7 @@ class Engine:
         new_engine.white_to_move = self.white_to_move
         new_engine.white_king = self.white_king
         new_engine.black_king = self.black_king
-        new_engine.starting_material = self.starting_material
-        new_engine.white_material = self.white_material
-        new_engine.black_material = self.black_material
+        new_engine.phase_value = self.phase_value
 
         # 2. Castling rights - a new instance, so flipping a right on the clone can never
         #    leak back and flip it on the original.
@@ -447,36 +487,75 @@ class Engine:
             
         return revoked
     # 
-    def update_material(self, piece: str | None, add: bool = False):
-        '''
-        @brief Explicitly adds or removes a piece's value from its owner's material pool.
-        @param piece: The string representation of the piece (e.g. "wQ", "bP")
-        @param add:   If True, adds value (Undo capture / Promote). If False, removes value (Capture / Lose Pawn).
-        '''
-        if not piece or piece == "..":
-            return
-
-        color = piece[0]
-        p_type = piece[1]
-        material_value = PIECE_WEIGHTS[p_type]
-        #
-        if color == 'w':
-            self.white_material += material_value if add else -material_value
-        else:
-            self.black_material += material_value if add else -material_value
-        #
-        action = "Gained" if add else "Lost"
-        full_color = "White" if color == 'w' else "Black"
-        print(f"{action} by {full_color}: {p_type}:{material_value}")
-    # 
     def get_eval_percentages(self):
-        sum = self.white_material + self.black_material
-        if sum == 0:
-            return((0,0))
-        white_perc:float = (self.white_material / sum ) * 100
-        black_perc:float = (self.black_material / sum ) * 100
-        return ((white_perc,black_perc))
-    
+        """
+        @brief Converts evaluate()'s raw centipawn score into a White/Black win-percentage
+               split, for the UI eval bar only — never used in search/decision-making.
+        @details Uses the same logistic curve Lichess uses to turn a centipawn advantage
+                 into a win probability, rather than linear scaling. Linear makes small
+                 advantages look more decisive than they are and never actually saturates.
+        """
+        cp = self.evaluate()  # positive = White ahead, matches evaluate()'s own convention
+        cp = max(-1000, min(1000, cp))   # clamp
+        white_pct = 50 + 50 * (2 / (1 + math.exp(-0.00368208 * cp)) - 1)
+        black_pct = 100 - white_pct
+        return (white_pct, black_pct)
+    #
+    def update_phase_value(self, piece: str, is_undo:bool=False, promoted_to:str| None=None):
+        '''
+        piece:str   for confirm_move(), and redo_move(),undo_move()    piece will be the captured_piece, But
+                    increment for undo while decrement for others, opposite for promoted_to
+        '''
+        #   For captures:
+        if piece:
+            piece_captured = piece[1]
+            if is_undo:
+                self.phase_value += PHASE_WEIGHTS[piece_captured]
+            else:
+                self.phase_value -= PHASE_WEIGHTS[piece_captured]
+        #   For promotions:
+        if promoted_to:
+            promotion_piece = promoted_to[1]
+            if is_undo:
+                self.phase_value -= PHASE_WEIGHTS[promotion_piece] 
+            else:
+                self.phase_value += PHASE_WEIGHTS[promotion_piece] 
+        #   Fall-back:
+        if self.phase_value > 24:
+            self.phase_value = 24
+    #
+    def evaluate(self) -> int:
+        mg = {"w": 0, "b": 0}
+        eg = {"w": 0, "b": 0}
+        # 
+        for row in range(8):
+            for col in range(8):
+                piece = self.board_state.board[row][col]
+                if piece == "..":
+                    continue
+                color, ptype = piece[0], piece[1]
+                sq = self.psqt_index(row, col, color)
+
+                mg[color] += MG_PIECE_VALUES[ptype] + MG_PSQT[ptype][sq]
+                eg[color] += EG_PIECE_VALUES[ptype] + EG_PSQT[ptype][sq]
+
+        mg_score = mg["w"] - mg["b"]
+        eg_score = eg["w"] - eg["b"]
+        #
+        phase = self.phase_value # 0..24
+        return (mg_score * phase + eg_score * (24 - phase)) // 24
+    #
+    def psqt_index(self, row: int, col: int, color: str) -> int:
+        """
+        @brief Converts a board square + color into the flat index into MG_PSQT/EG_PSQT.
+        @details The stored tables are Black's native orientation (chunk c = rank c+1,
+                 ascending). White reads the same table with the row un-mirrored;
+                 Black reads it with the row mirrored. See _populate_psqt() docstring.
+        """
+        if color == 'w':
+            return row * 8 + col
+        return (7 - row) * 8 + col
+
     # ---- For Manager's Access ----
     def is_enemy_piece(self,target_sq:tuple[int,int]) -> bool:
         return self.board_state.is_enemy_piece(target_sq, self.white_to_move)

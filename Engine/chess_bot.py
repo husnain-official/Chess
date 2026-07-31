@@ -1,7 +1,7 @@
 from Engine.chess_engine import Engine,Move
 import math,random
 class Bot:
-    def __init__(self, depth:int = 3):
+    def __init__(self, depth:int = 10):
         self.engine = Engine()
         self.depth:int = depth
 
@@ -40,7 +40,6 @@ class Bot:
         
         return best_move
 
-
     # ---- Helpers ----
     def _get_all_legal_moves(self) -> list[Move]:
         """
@@ -64,7 +63,7 @@ class Bot:
         """
         @brief Static evaluation. Positive scores favor White, negative favor Black.
         """
-        return self.engine.white_material - self.engine.black_material
+        return self.engine.evaluate()
 
     def _minimax(self, depth:int):
         """

@@ -7,7 +7,7 @@ __pycache__/
 #   Text-files
 *docx
 *txt
+#   Images
+Assets/
 #
 Engine_Refactor_Roadmap.md
-Assets/
-Mistakes.md
