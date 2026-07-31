@@ -147,6 +147,9 @@ class Game_manager:
             self.system_state  = "RUNNING"
             if self.mode == "BOT":
                 self.make_bot_move()
+                self.engine.evaluate_game_status()
+                if self.engine.game_status != self.engine.game_status.ONGOING:
+                    self.system_state = "FINISHED"
             return
         # Check-01  |   Is a enemy piece being selected.
         if len(self.clicks_history) == 0 and self.engine.is_enemy_piece(selected_sq):
@@ -197,6 +200,9 @@ class Game_manager:
             self.clean_inputs()
             if self.mode == "BOT":
                 self.make_bot_move()
+                self.engine.evaluate_game_status()
+                if self.engine.game_status != self.engine.game_status.ONGOING:
+                    self.system_state = "FINISHED"
 
     def make_bot_move(self):
         if not self.bot:
@@ -206,16 +212,42 @@ class Game_manager:
             self.engine.confirm_move(move)
         
     def manage_left_arrow(self):
-        if self.system_state != "RUNNING":
+        if self.system_state not in ["RUNNING", "FINISHED"]:
             return
+        
+        self.clean_inputs()
+        
+        # Undo the last move
         self.engine.undo_move()
+        
+        # If playing against the Bot, undo one more time so it's the human's turn again
+        if self.mode == "BOT" and len(self.engine.logs.undo_stack) > 0:
+            self.engine.undo_move()
+            
         self.eval_perc = self.engine.get_eval_percentages()
+        
+        # If we undid from a FINISHED state, restore the system state to RUNNING
+        if self.system_state == "FINISHED":
+            self.system_state = "RUNNING"
 
     def manage_right_arrow(self):
-        if self.system_state != "RUNNING":
+        # Apply the same safety checks to the Redo feature
+        if self.system_state not in ["RUNNING", "FINISHED"]:
             return
+            
+        self.clean_inputs()
         self.engine.redo_move()
+        
+        # Redo twice for Bot mode
+        if self.mode == "BOT" and len(self.engine.logs.redo_stack) > 0:
+            self.engine.redo_move()
+            
         self.eval_perc = self.engine.get_eval_percentages()
+        
+        # Re-evaluate in case the redone move resulted in a checkmate
+        self.engine.evaluate_game_status()
+        if self.engine.game_status != self.engine.game_status.ONGOING:
+            self.system_state = "FINISHED"
 
     def manage_pause(self):
         # First Check if the system-state is already pause, if it is, return to "RUNNING"

@@ -17,6 +17,8 @@ class Bot:
             best_score = - math.inf     # White will maximise the score
         else:
             best_score = math.inf       # Black will minimize the score
+        alpha = -math.inf
+        beta = +math.inf
 
         valid_moves = self._get_all_legal_moves()
         random.shuffle(valid_moves)     # Shuffle moves so, moves wont be repeated in same states of diff games.
@@ -25,7 +27,7 @@ class Bot:
             # The engine makes its move.
             self.engine.confirm_move(move)  
             # 1 move already made, -> depth - 1
-            score = self._minimax(self.depth-1)
+            score = self._minimax(self.depth-1, alpha, beta)
             # Return borad to starting position
             self.engine.undo_move()  
             # Update the best_score
@@ -33,10 +35,12 @@ class Bot:
                 if score > best_score:  # Maximizer
                     best_score = score
                     best_move = move
+                alpha = max(alpha, best_score)
             else:
                 if score < best_score:  # Minimizer
                     best_score = score
                     best_move = move
+                beta = min(beta, best_score)
         
         return best_move
 
@@ -65,7 +69,7 @@ class Bot:
         """
         return self.engine.evaluate()
 
-    def _minimax(self, depth:int):
+    def _minimax(self, depth:int, alpha:int, beta:int):
         """
         @brief The recursive brain of the bot.
         """
@@ -76,6 +80,7 @@ class Bot:
             if self.engine.rules.king_in_check(self.engine.white_to_move, kings_position):
                 # Checkmate: Return a massive score favoring the winning side
                 score  = -99999 if self.engine.white_to_move else 99999
+                return score
             # Stalemate
             return 0 
 
@@ -88,18 +93,28 @@ class Bot:
             max_eval = - math.inf
             for move in valid_moves:
                 self.engine.confirm_move(move)
-                evaluation = self._minimax(depth-1)
+                evaluation = self._minimax(depth-1, alpha,beta)
                 self.engine.undo_move()
                 max_eval = max(max_eval, evaluation)
+                alpha = max (alpha,evaluation)
                 print(f"[BOT]:  |   Move:({move.start_sq},{move.end_sq})    |   Score:  {evaluation}")
+                # Pruning condition: Beta Cutoff
+                if beta <= alpha:
+                    print("---------[BOT]: |   Pruning Condition Met    |   Beta-Cutoff     |   Ending Tree.")
+                    break
             return max_eval
         else:
             min_eval = math.inf
             for move in valid_moves:
                 self.engine.confirm_move(move)
-                evaluation = self._minimax(depth-1)
+                evaluation = self._minimax(depth-1, alpha,beta)
                 self.engine.undo_move()
                 min_eval = min(min_eval,evaluation)
+                beta = min(beta, evaluation)
+                # Pruning condition: Alpha Cutoff   
+                if beta <= alpha:
+                    print("---------[BOT]: |   Pruning Condition Met    |   Alpha-Cutoff     |   Ending Tree.")
+                    break
                 print(f"[BOT]:  |   Move:({move.start_sq},{move.end_sq})    |   Score:  {evaluation}")
             return min_eval 
        
