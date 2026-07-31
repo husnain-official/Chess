@@ -1,7 +1,7 @@
 from Engine.chess_engine import Engine,Move
 import math,random
 class Bot:
-    def __init__(self, depth:int = 10):
+    def __init__(self, depth:int = 3):
         self.engine = Engine()
         self.depth:int = depth
 
@@ -91,7 +91,8 @@ class Bot:
                 evaluation = self._minimax(depth-1)
                 self.engine.undo_move()
                 max_eval = max(max_eval, evaluation)
-                return max_eval
+                print(f"[BOT]:  |   Move:({move.start_sq},{move.end_sq})    |   Score:  {evaluation}")
+            return max_eval
         else:
             min_eval = math.inf
             for move in valid_moves:
@@ -99,6 +100,7 @@ class Bot:
                 evaluation = self._minimax(depth-1)
                 self.engine.undo_move()
                 min_eval = min(min_eval,evaluation)
-                return min_eval 
+                print(f"[BOT]:  |   Move:({move.start_sq},{move.end_sq})    |   Score:  {evaluation}")
+            return min_eval 
        
         

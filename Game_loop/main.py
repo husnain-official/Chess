@@ -170,8 +170,8 @@ class Game_manager:
                 else:
                     check_castling = self.engine.castling_right.black_king_side_rights or self.engine.castling_right.black_queen_side_rights
                 self.suggestions = self.engine.get_move_suggestions(self.sq_selected, False, check_castling)
-                print(self.clicks_history)
-                print(f"Legal: {self.suggestions}")
+                # print(self.clicks_history)
+                # print(f"Legal: {self.suggestions}")
         
         # FLow-03   |   Its a action-move.  CHECK if selected_sq is part of suggestions i.e is a valid move ? 
         if (len(self.clicks_history)) == 2:
@@ -188,11 +188,11 @@ class Game_manager:
         #   Alt     |   A valid move.
             self.engine.confirm_move(self.matches[0])
             self.eval_perc = self.engine.get_eval_percentages()
-            print(f"DEBUG: White Score (A) = {self.eval_perc[0]}, Black Score (B) = {self.eval_perc[1]}")
+            # print(f"DEBUG: White Score (A) = {self.eval_perc[0]}, Black Score (B) = {self.eval_perc[1]}")
             self.engine.evaluate_game_status()
             if self.engine.game_status != self.engine.game_status.ONGOING:
                 self.system_state = "FINISHED"
-            print(self.clicks_history)
+            # print(self.clicks_history)
         # Finish-01 |   Clean the input history
             self.clean_inputs()
             if self.mode == "BOT":
