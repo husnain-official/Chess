@@ -107,14 +107,8 @@ _populate_psqt()
 
 # ----------------------------------------  Logic  ----------------------------------------
 '''                     Most-Recent-Changes
-    1.  Updating of phase_value, only in confirm_move, undo_move, redo_move.
-    2.  Update the clone function so that it also has the update phase_value.
-    3.  Replaced PIECE_WEIGHTS with  MG/EG_PIECE_VALUES, removed the previous values from init(), 
-    4.  Remove the update_material function and its calls
-    5.  Added evaluate function, update_phase_value()
-    6.  Added PSQT tables
-    7.  Added populate_psqt function, get psqt_index
-    8.  Update get_eval
+    1.  Rewrote king_in_check() function, currently it was calling other pseudo generation functions and creating dozens of unnecessary move objects
+        when a simple bool was required
 
 '''
 import math
@@ -523,6 +517,8 @@ class Engine:
         #   Fall-back:
         if self.phase_value > 24:
             self.phase_value = 24
+        if self.phase_value < 0:
+            self.phase_value = 0
     #
     def evaluate(self) -> int:
         mg = {"w": 0, "b": 0}
@@ -789,39 +785,57 @@ class Move_validator:
         @param white_to_move True if evaluating the White King, False for Black.
         @param kings_position Tuple (x, y) representing the King's location to check.
     
-        @return True if the King is attacked, False otherwise.
-    
-        @calls self.generate_knight_valid_moves
-        @calls self.generate_bishop_valid_moves
-        @calls self.generate_rook_valid_moves
-        @calls self.generate_pawn_valid_moves
-        @calls self.generate_king_valid_moves
-        @calls self._is_attacked_by
+        @return True if the King is attacked, False otherwise.   
         """
-        # Step-0    |   Setup prefixes for reverse ray-casting
-        prefix = "b" if white_to_move else "w"
-        kings_sq = kings_position
+        # 0.    |   Setup prefixes for reverse ray-casting
+        row, col = kings_position
+        enemy = "b" if white_to_move else "w"
+        board = self.board_state.board
 
-        # 1. Check Knights
-        if self._is_attacked_by(self.generate_knight_valid_moves(kings_sq, white_to_move), [prefix + "N"]):
-            return True
-    
-        # 2. Check Diagonals (Bishops AND Queens)
-        if self._is_attacked_by(self.generate_bishop_valid_moves(kings_sq, white_to_move), [prefix + "B", prefix + "Q"]):
-            return True
+       # 1. Knights — check the 8 landing squares directly
+        for dr, dc in [(2,1),(2,-1),(-2,-1),(-2,1),(1,2),(1,-2),(-1,-2),(-1,2)]:
+            r, c = row+dr, col+dc
+            if 0 <= r < 8 and 0 <= c < 8 and board[r][c] == enemy + "N":
+                return True
 
-        # 3. Check Straights (Rooks AND Queens)
-        if self._is_attacked_by(self.generate_rook_valid_moves(kings_sq, white_to_move), [prefix + "R", prefix + "Q"]):
-            return True
+        # 2. Diagonals — bishop/queen
+        for dr, dc in [(1,1),(1,-1),(-1,1),(-1,-1)]:
+            r, c = row+dr, col+dc
+            while 0 <= r < 8 and 0 <= c < 8:
+                piece = board[r][c]
+                if piece != "..":
+                    if piece == enemy+"B" or piece == enemy+"Q":
+                        return True
+                    break
+                r += dr; c += dc
 
-        # 4. Check Pawns
-        if self._is_attacked_by(self.generate_pawn_valid_moves(kings_sq, white_to_move), [prefix + "p"]):
-            return True
+        # 3. Straights — rook/queen
+        for dr, dc in [(1,0),(-1,0),(0,1),(0,-1)]:
+            r, c = row+dr, col+dc
+            while 0 <= r < 8 and 0 <= c < 8:
+                piece = board[r][c]
+                if piece != "..":
+                    if piece == enemy+"R" or piece == enemy+"Q":
+                        return True
+                    break
+                r += dr; c += dc
 
-        # 5. Check Kings (Prevents Kings from stepping adjacent to each other)
-        if self._is_attacked_by(self.generate_king_valid_moves(kings_sq, white_to_move, False), [prefix + "K"]):
-            return True
-        
+        # 4. Pawns — the two squares that would attack this square
+        pawn_row = row - 1 if white_to_move else row + 1
+        if 0 <= pawn_row < 8:
+            for c in (col-1, col+1):
+                if 0 <= c < 8 and board[pawn_row][c] == enemy + "p":
+                    return True
+
+        # 5. Enemy king adjacency
+        for dr in (-1,0,1):
+            for dc in (-1,0,1):
+                if dr == 0 and dc == 0:
+                    continue
+                r, c = row+dr, col+dc
+                if 0 <= r < 8 and 0 <= c < 8 and board[r][c] == enemy + "K":
+                    return True
+                
         return False
     #
     def _is_attacked_by(self, moves_to_check: list[Move], target_pieces: list[str]) -> bool:

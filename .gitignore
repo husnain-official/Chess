@@ -3,6 +3,7 @@
 build/
 #   Python
 .venv/
+.idea/
 __pycache__/
 #   Text-files
 *docx
@@ -10,4 +11,4 @@ __pycache__/
 #   Images
 Assets/
 #
-Engine_Refactor_Roadmap.md
+

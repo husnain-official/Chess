@@ -1,9 +1,3 @@
-def to_your_orientation(raw_table):
-    rows = [raw_table[r*8:(r+1)*8] for r in range(8)]
-    white_table = rows[::-1]      # reversed
-    black_table = rows            # unchanged
-    return white_table, black_table
-
 MG_PAWN = [
       0,   0,   0,   0,   0,   0,  0,   0,
      98, 134,  61,  95,  68, 126, 34, -11,
