@@ -121,13 +121,14 @@ class Engine:
         self.black_king = HOME_SQUARES["bK"]     
         self.castling_right = Castling_rights()
         # evaluation
-        self.phase_value = PHASE_WEIGHTS["start"]
         self.white_material = 0
         self.black_material = 0
         # sub-systems
         self.board_state = Game_board()             # Instance for board-mutation
         self.logs = Move_log_system()               # Instance for log-managment
         self.rules = Move_validator(self.board_state, self.logs)     # Instance for move-validation/generation
+        # Derive the phase from the actual material so custom starting boards stay accurate.
+        self.phase_value = self.calculate_phase_value()
 
     # ---- Main-Flow ----
     def confirm_move(self,
@@ -209,6 +210,11 @@ class Engine:
 
         # 7. NOTE: Updating white_to_move is solely the Engine's responsibility
         self.white_to_move = not(self.white_to_move) 
+
+        # 8. A move can only be undone from a position that was playable, so a
+        #    terminal status left over from the move just undone must be cleared.
+        if self.game_status is not Game_status.ONGOING:
+            self.evaluate_game_status()
 
         return 
     # 
@@ -495,6 +501,20 @@ class Engine:
         black_pct = 100 - white_pct
         return (white_pct, black_pct)
     #
+    def calculate_phase_value(self) -> int:
+        """
+        @brief Sums the PeSTO phase weights of every piece currently on the board.
+        @details Promotions can legitimately push the total above the initial value of
+                 24, so the stored value is deliberately left unclamped. `evaluate()`
+                 clamps it only where it is used for midgame/endgame interpolation.
+        """
+        return sum(
+            PHASE_WEIGHTS[piece[1]]
+            for row in self.board_state.board
+            for piece in row
+            if piece != ".."
+        )
+    #
     def update_phase_value(self, piece: str, is_undo:bool=False, promoted_to:str| None=None):
         '''
         piece:str   for confirm_move(), and redo_move(),undo_move()    piece will be the captured_piece, But
@@ -514,11 +534,6 @@ class Engine:
                 self.phase_value -= PHASE_WEIGHTS[promotion_piece] 
             else:
                 self.phase_value += PHASE_WEIGHTS[promotion_piece] 
-        #   Fall-back:
-        if self.phase_value > 24:
-            self.phase_value = 24
-        if self.phase_value < 0:
-            self.phase_value = 0
     #
     def evaluate(self) -> int:
         mg = {"w": 0, "b": 0}
@@ -538,7 +553,8 @@ class Engine:
         mg_score = mg["w"] - mg["b"]
         eg_score = eg["w"] - eg["b"]
         #
-        phase = self.phase_value # 0..24
+        # Clamp only for interpolation: the stored phase may exceed 24 after promotions.
+        phase = max(0, min(24, self.phase_value))
         return (mg_score * phase + eg_score * (24 - phase)) // 24
     #
     def psqt_index(self, row: int, col: int, color: str) -> int:

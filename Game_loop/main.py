@@ -1,6 +1,6 @@
 import pygame
 import sys
-from Engine.chess_engine import Engine, Move
+from Engine.chess_engine import Engine, Move, Game_status
 from Front_end.board import Board_visuals
 from Engine.chess_bot import Bot
 
@@ -202,11 +202,15 @@ class Game_manager:
                     break
             self.engine.confirm_move(move)
             self.eval_perc = self.engine.get_eval_percentages()
+            self.engine.evaluate_game_status()
             self.clean_inputs()
             self.clean_promotion()
-            self.system_state = "RUNNING"
-            if self.mode == "BOT":
-                self.system_state = "BOT_TO_MOVE"
+            if self.engine.game_status is not Game_status.ONGOING:
+                self.system_state = "FINISHED"
+            else:
+                self.system_state = "RUNNING"
+                if self.mode == "BOT":
+                    self.system_state = "BOT_TO_MOVE"
             return
         # Check-01  |   Is a enemy piece being selected.
         if len(self.clicks_history) == 0 and self.engine.is_enemy_piece(selected_sq):
@@ -264,20 +268,24 @@ class Game_manager:
             self.eval_perc = self.engine.get_eval_percentages()
             # print(f"DEBUG: White Score (A) = {self.eval_perc[0]}, Black Score (B) = {self.eval_perc[1]}")
             self.engine.evaluate_game_status()
-            if self.engine.game_status != self.engine.game_status.ONGOING:
+            if self.engine.game_status is not Game_status.ONGOING:
                 self.system_state = "FINISHED"
+            elif self.mode == "BOT":
+                self.system_state = "BOT_TO_MOVE"
             # print(self.clicks_history)
             # Finish-01 |   Clean the input history
             self.clean_inputs()
-            if self.mode == "BOT":
-                self.system_state = "BOT_TO_MOVE"
 
     def make_bot_move(self):
+        # Never search from a position where the game has already ended.
+        if self.engine.game_status is not Game_status.ONGOING:
+            return
         if not self.bot:
             self.bot = Bot(depth=5)
         move = self.bot.choose_move(self.engine.clone())
         if move:
             self.engine.confirm_move(move)
+            self.eval_perc = self.engine.get_eval_percentages()
 
         # if not self.bot:
         #     self.bot = Bot(depth = 5)   # <- bump temporarily, this was 3
