@@ -8,6 +8,7 @@ __pycache__/
 #   Text-files
 *docx
 *txt
+!requirements-dev.txt
 #   Images
 # Assets/
 #
