@@ -1,4 +1,4 @@
-"""Manager-level regressions for the bugs fixed in Stage 2.
+"""Manager-level regressions for the bugs fixed in Stages 2 and 3.
 
 The manager lives in ``Game_loop.main``, which imports pygame and initialises a
 display at import time. These tests install a tiny pygame stub so the pure
@@ -7,11 +7,13 @@ dependency and is not installed in this environment).
 """
 
 import sys
+import threading
+import time
 import types
 from unittest.mock import MagicMock
 
 from Engine.chess_engine import Game_status
-from tests.support import find_move, load_position
+from tests.support import find_move, load_position, play
 
 
 def _install_pygame_stub() -> None:
@@ -50,6 +52,15 @@ def _pixel(row: int, col: int) -> tuple[int, int]:
         EVAL_BAR + col * SQUARE + SQUARE // 2,
         row * SQUARE + SQUARE // 2,
     )
+
+
+def _wait_for_bot(manager: Game_manager, timeout: float = 3.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if manager.poll_bot_search():
+            return True
+        time.sleep(0.005)
+    return False
 
 
 class _FixedBot:
@@ -132,3 +143,176 @@ def test_bot_never_searches_a_finished_game():
     manager.make_bot_move()
 
     assert manager.engine.board_state.board == before
+
+
+class _ImmediateBot:
+    def __init__(self, move):
+        self.move = move
+        self.thread_id = None
+
+    def choose_move(self, engine):
+        self.thread_id = threading.get_ident()
+        return self.move
+
+
+class _BlockingBot:
+    def __init__(self):
+        self.started = threading.Event()
+        self.release = threading.Event()
+        self.received_engine = None
+
+    def choose_move(self, engine):
+        self.received_engine = engine
+        self.started.set()
+        self.release.wait(timeout=5)
+        return find_move(engine, (7, 6), (5, 5))  # Nf3
+
+
+def test_async_bot_search_runs_off_main_thread_and_applies_move():
+    manager = _manager(mode="BOT")
+    manager.engine = load_position()
+    bot = _ImmediateBot(find_move(manager.engine, (6, 4), (4, 4)))  # e4
+    manager.bot = bot
+    manager.system_state = "BOT_TO_MOVE"
+
+    assert manager.start_bot_search() is True
+    assert manager.system_state == "BOT_THINKING"
+    assert _wait_for_bot(manager) is True
+
+    assert manager.engine.board_state.board[4][4] == "wp"
+    assert manager.system_state == "RUNNING"
+    assert manager.eval_perc == manager.engine.get_eval_percentages()
+    assert bot.thread_id is not None
+    assert bot.thread_id != threading.get_ident()
+
+
+def test_start_bot_search_refuses_a_finished_game():
+    manager = _manager(mode="BOT")
+    manager.engine = load_position()
+    manager.engine.game_status = Game_status.WHITE_WINS
+    manager.system_state = "BOT_TO_MOVE"
+
+    assert manager.start_bot_search() is False
+    assert manager.system_state == "FINISHED"
+
+
+def test_stale_result_is_discarded():
+    manager = _manager(mode="BOT")
+    manager.engine = load_position()
+    manager.system_state = "BOT_THINKING"
+    manager._bot_search_id = 7
+    stale = find_move(manager.engine, (6, 4), (4, 4))  # e4
+
+    manager._bot_results.put((6, stale, None))
+
+    assert manager.poll_bot_search() is False
+    assert manager.engine.board_state.board[6][4] == "wp"
+    assert manager.engine.board_state.board[4][4] == ".."
+
+
+def test_result_is_discarded_if_the_state_left_thinking():
+    manager = _manager(mode="BOT")
+    manager.engine = load_position()
+    manager.system_state = "RUNNING"
+    manager._bot_search_id = 3
+    move = find_move(manager.engine, (6, 4), (4, 4))
+
+    manager._bot_results.put((3, move, None))
+
+    assert manager.poll_bot_search() is False
+    assert manager.engine.board_state.board[6][4] == "wp"
+
+
+def test_worker_exception_is_handled_safely():
+    manager = _manager(mode="BOT")
+    manager.engine = load_position()
+    manager.system_state = "BOT_THINKING"
+    manager._bot_search_id = 1
+    error = RuntimeError("search exploded")
+
+    manager._bot_results.put((1, None, error))
+
+    assert manager.poll_bot_search() is False
+    assert manager.last_bot_error is error
+    assert manager.system_state == "FINISHED"
+    assert manager.engine.board_state.board == load_position().board_state.board
+
+
+def test_stale_result_after_undo_is_not_applied():
+    manager = _manager(mode="BOT")
+    manager.engine = load_position()
+    play(manager.engine, [((6, 4), (4, 4)), ((1, 4), (3, 4))])  # 1.e4 e5
+    bot = _BlockingBot()
+    manager.bot = bot
+    manager.system_state = "BOT_TO_MOVE"
+
+    assert manager.start_bot_search() is True
+    assert bot.started.wait(timeout=2) is True
+
+    # Undo while the worker is still thinking: its result must be discarded.
+    manager.manage_left_arrow()
+    bot.release.set()
+
+    deadline = time.monotonic() + 3
+    while manager._bot_results.empty() and time.monotonic() < deadline:
+        time.sleep(0.005)
+
+    assert manager.poll_bot_search() is False
+    assert manager.engine.board_state.board == load_position().board_state.board
+
+
+def test_pause_during_thinking_resumes_the_same_state():
+    manager = _manager(mode="BOT")
+    manager.engine = load_position()
+    manager.system_state = "BOT_THINKING"
+
+    manager.manage_pause()
+    assert manager.system_state == "PAUSED"
+
+    manager.manage_pause()
+    assert manager.system_state == "BOT_THINKING"
+
+
+def test_undo_during_bot_thinking_returns_to_the_human_turn():
+    manager = _manager(mode="BOT")
+    manager.engine = load_position()
+
+    manager.manage_left_click(_pixel(6, 4))  # select e2 pawn
+    manager.manage_left_click(_pixel(4, 4))  # e4
+    assert manager.system_state == "BOT_TO_MOVE"
+
+    bot = _BlockingBot()
+    manager.bot = bot
+    started_at = time.monotonic()
+    assert manager.start_bot_search() is True
+    assert time.monotonic() - started_at < 0.5  # search is not blocking the caller
+    assert bot.started.wait(timeout=2) is True
+    assert manager.system_state == "BOT_THINKING"
+
+    # The worker searches a private clone, never the live engine.
+    assert bot.received_engine is not manager.engine
+    assert bot.received_engine.board_state.board == manager.engine.board_state.board
+
+    manager.manage_left_arrow()
+    bot.release.set()
+
+    assert manager.engine.board_state.board == load_position().board_state.board
+    assert manager.engine.white_to_move is True
+    assert manager.system_state == "RUNNING"
+
+
+def test_undo_after_bot_reply_takes_back_both_plies():
+    manager = _manager(mode="BOT")
+    manager.engine = load_position()
+
+    manager.manage_left_click(_pixel(6, 4))  # select e2 pawn
+    manager.manage_left_click(_pixel(4, 4))  # e4
+    manager.bot = _FixedBot(find_move(manager.engine, (1, 4), (3, 4)))  # e5
+    manager.make_bot_move()
+    manager.system_state = "RUNNING"
+
+    manager.manage_left_arrow()
+
+    assert manager.engine.board_state.board == load_position().board_state.board
+    assert manager.engine.white_to_move is True
+    assert manager.system_state == "RUNNING"

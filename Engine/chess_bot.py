@@ -1,37 +1,81 @@
 from Engine.chess_engine import Engine,Move, MG_PIECE_VALUES
-import math,random
+import math,random,time
 class Bot:
-    def __init__(self, depth:int = 3):
+    def __init__(self, depth:int = 3, time_limit: float | None = None):
         self.engine = Engine()
         self.depth:int = depth
+        self.time_limit = time_limit          # None = search every requested depth
+        self._deadline: float | None = None
+        self._aborted = False
 
-    def choose_move(self, engine:Engine) -> Move:
+    def choose_move(self, engine:Engine) -> Move | None:
         """
         @brief The entry point for the manager to get the bot's move.
+        @details Iterative deepening from depth 1 up to ``self.depth``. When a time
+                 limit is set, the current depth is abandoned once the deadline is
+                 reached and the best move from the last completed depth is returned.
+                 ``engine`` is expected to be a private clone owned by the caller; it
+                 is left exactly as it was found, even when the search is aborted.
         """
         # 1. Update the internal engine.
         self.engine = engine
-        # 2. Initilize variables
-        best_move = None
-        if self.engine.white_to_move:
-            best_score = - math.inf     # White will maximise the score
-        else:
-            best_score = math.inf       # Black will minimize the score
-        alpha = -math.inf
-        beta = +math.inf
+        self._aborted = False
+        self._deadline = (
+            time.monotonic() + self.time_limit
+            if self.time_limit is not None
+            else None
+        )
 
+        # 2. A legal fallback guarantees a move even if the deadline expires immediately.
         valid_moves = self._get_all_legal_moves()
+        if not valid_moves:
+            return None
+        fallback = random.choice(valid_moves)
+
+        # 3. Iterative deepening: never replace a completed result with a partial one.
+        best_move = None
+        for depth in range(1, self.depth + 1):
+            move = self._search_root(depth)
+            if self._aborted:
+                break
+            if move is None:
+                break
+            best_move = move
+            if self._time_up():
+                break
+
+        return best_move if best_move is not None else fallback
+
+    def _search_root(self, depth: int) -> Move | None:
+        """
+        @brief Runs one full-width alpha-beta search at the given depth.
+        @return The best root move, or None when the position has no legal moves.
+        """
+        valid_moves = self._get_all_legal_moves()
+        if not valid_moves:
+            return None
         random.shuffle(valid_moves)     # Shuffle moves so, moves wont be repeated in same states of diff games.
-        # 3.
+
+        maximizing = self.engine.white_to_move
+        best_move = None
+        best_score = -math.inf if maximizing else math.inf
+        alpha = -math.inf
+        beta = math.inf
+
         for move in valid_moves:
+            if self._time_up():
+                self._aborted = True
+                break
             # The engine makes its move.
-            self.engine.confirm_move(move)  
+            self.engine.confirm_move(move)
             # 1 move already made, -> depth - 1
-            score = self._minimax(self.depth-1, alpha, beta)
-            # Return borad to starting position
-            self.engine.undo_move()  
+            score = self._minimax(depth - 1, alpha, beta)
+            # Return board to starting position
+            self.engine.undo_move()
+            if self._aborted:
+                break
             # Update the best_score
-            if self.engine.white_to_move:   
+            if maximizing:
                 if score > best_score:  # Maximizer
                     best_score = score
                     best_move = move
@@ -41,8 +85,11 @@ class Bot:
                     best_score = score
                     best_move = move
                 beta = min(beta, best_score)
-        
+
         return best_move
+
+    def _time_up(self) -> bool:
+        return self._deadline is not None and time.monotonic() >= self._deadline
 
     # ---- Helpers ----
     def _get_all_legal_moves(self) -> list[Move]:
@@ -82,6 +129,11 @@ class Bot:
         """
         @brief The recursive brain of the bot.
         """
+        # Base_Case-00  |   The time budget expired; unwind without using this branch.
+        if self._time_up():
+            self._aborted = True
+            return self._evaluate_board()
+
         # Base_Case-01  |   We reached the bottom of our search tree
         if depth == 0:
             return self._evaluate_board()
@@ -106,6 +158,8 @@ class Bot:
                 self.engine.confirm_move(move)
                 evaluation = self._minimax(depth-1, alpha,beta)
                 self.engine.undo_move()
+                if self._aborted:
+                    return max_eval
                 max_eval = max(max_eval, evaluation)
                 alpha = max (alpha,evaluation)
                 # print(f"[BOT]:  |   Move:({move.start_sq},{move.end_sq})    |   Score:  {evaluation}")
@@ -120,6 +174,8 @@ class Bot:
                 self.engine.confirm_move(move)
                 evaluation = self._minimax(depth-1, alpha,beta)
                 self.engine.undo_move()
+                if self._aborted:
+                    return min_eval
                 min_eval = min(min_eval,evaluation)
                 beta = min(beta, evaluation)
                 # Pruning condition: Alpha Cutoff   
