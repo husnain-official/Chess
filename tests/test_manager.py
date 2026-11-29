@@ -42,6 +42,13 @@ from Game_loop.main import Game_manager  # noqa: E402  (import after the stub)
 SQUARE = 64
 EVAL_BAR = 15
 
+KNIGHT_SHUFFLE = [
+    ((7, 6), (5, 5)),  # Nf3
+    ((0, 6), (2, 5)),  # Nf6
+    ((5, 5), (7, 6)),  # Ng1
+    ((2, 5), (0, 6)),  # Ng8
+]
+
 
 def _manager(mode: str = "2_PLAYER") -> Game_manager:
     return Game_manager(MagicMock(), SQUARE, 8, mode)
@@ -316,3 +323,58 @@ def test_undo_after_bot_reply_takes_back_both_plies():
     assert manager.engine.board_state.board == load_position().board_state.board
     assert manager.engine.white_to_move is True
     assert manager.system_state == "RUNNING"
+
+
+def test_human_capture_leaving_insufficient_material_finishes_the_game():
+    manager = _manager()
+    manager.engine = load_position("6k1/8/3n4/2B5/8/8/8/6K1 w - - 0 1")
+
+    manager.manage_left_click(_pixel(3, 2))  # select Bc5
+    manager.manage_left_click(_pixel(2, 3))  # Bxd6, leaving K+B vs K
+
+    assert (
+        manager.engine.game_status
+        is Game_status.DRAW_INSUFFICIENT_MATERIAL
+    )
+    assert manager.system_state == "FINISHED"
+
+
+def test_bot_capture_leaving_insufficient_material_finishes_the_game():
+    manager = _manager(mode="BOT")
+    manager.engine = load_position("6k1/8/3b4/4B3/8/8/8/6K1 b - - 0 1")
+    manager.bot = _ImmediateBot(
+        find_move(manager.engine, (2, 3), (3, 4))  # Bxe5, leaving K+B vs K
+    )
+    manager.system_state = "BOT_TO_MOVE"
+
+    assert manager.start_bot_search() is True
+    assert _wait_for_bot(manager) is True
+
+    assert (
+        manager.engine.game_status
+        is Game_status.DRAW_INSUFFICIENT_MATERIAL
+    )
+    assert manager.system_state == "FINISHED"
+
+
+def test_manager_undo_and_redo_after_repetition_draw():
+    manager = _manager()
+    manager.engine = load_position()
+    play(manager.engine, KNIGHT_SHUFFLE * 2)
+
+    assert (
+        manager.engine.evaluate_game_status()
+        is Game_status.DRAW_BY_REPETITION
+    )
+    manager.system_state = "FINISHED"
+
+    manager.manage_left_arrow()
+    assert manager.engine.game_status is Game_status.ONGOING
+    assert manager.system_state == "RUNNING"
+
+    manager.manage_right_arrow()
+    assert (
+        manager.engine.game_status
+        is Game_status.DRAW_BY_REPETITION
+    )
+    assert manager.system_state == "FINISHED"

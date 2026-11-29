@@ -308,6 +308,7 @@ class Game_manager:
         if move:
             self.engine.confirm_move(move)
             self.eval_perc = self.engine.get_eval_percentages()
+            self.engine.evaluate_game_status()
 
     def start_bot_search(self) -> bool:
         """
