@@ -256,3 +256,28 @@ def test_undo_and_redo_restore_repetition_history_and_status():
     assert engine.game_status is Game_status.DRAW_BY_REPETITION
     assert engine.logs.position_history == history_at_draw
 
+
+def test_undo_from_insufficient_material_clears_the_draw():
+    # White bishop c5 captures the black knight on d6, leaving K+B vs K.
+    engine = load_position("6k1/8/3n4/2B5/8/8/8/6K1 w - - 0 1")
+
+    assert engine.evaluate_game_status() is Game_status.ONGOING
+
+    engine.confirm_move(find_move(engine, (3, 2), (2, 3)))  # Bxd6
+
+    assert (
+        engine.evaluate_game_status()
+        is Game_status.DRAW_INSUFFICIENT_MATERIAL
+    )
+
+    engine.undo_move()
+
+    assert engine.game_status is Game_status.ONGOING
+    assert engine.board_state.board[2][3] == "bN"
+
+    engine.redo_move()
+
+    assert (
+        engine.game_status
+        is Game_status.DRAW_INSUFFICIENT_MATERIAL
+    )

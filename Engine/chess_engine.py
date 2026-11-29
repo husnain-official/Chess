@@ -425,6 +425,53 @@ class Engine:
         current = self.position_key()
         return max(1, self.logs.position_history.count(current))
 
+    def is_insufficient_material(self) -> bool:
+        """
+        @brief Detects positions where checkmate is impossible (dead positions).
+
+        @details Covered cases:
+                 - king vs king;
+                 - king + one minor piece vs king;
+                 - king + bishop vs king + bishop with both bishops on the same
+                   colour complex.
+                 King + two knights vs king is intentionally *not* treated as a
+                 dead position: checkmate can still occur, even if it cannot be
+                 forced.
+        """
+        non_kings: list[tuple[str, tuple[int, int]]] = []
+        for row in range(8):
+            for col in range(8):
+                piece = self.board_state.board[row][col]
+                if piece == ".." or piece[1] == "K":
+                    continue
+                non_kings.append((piece, (row, col)))
+
+        # Any pawn, rook, or queen keeps mate possible.
+        if any(piece[1] in ("p", "R", "Q") for piece, _ in non_kings):
+            return False
+
+        # King vs king.
+        if not non_kings:
+            return True
+
+        # A single bishop or knight cannot mate a lone king.
+        if len(non_kings) == 1:
+            return True
+
+        # King + bishop vs king + bishop, same colour complex, is dead.
+        if len(non_kings) == 2:
+            (piece_a, square_a), (piece_b, square_b) = non_kings
+            if (
+                piece_a[1] == "B"
+                and piece_b[1] == "B"
+                and piece_a[0] != piece_b[0]
+                and (square_a[0] + square_a[1]) % 2
+                == (square_b[0] + square_b[1]) % 2
+            ):
+                return True
+
+        return False
+
     # ---- Helpers ----
     def update_kings_position(self, location:tuple[int,int],piece:str):
         """
@@ -496,12 +543,14 @@ class Engine:
         Checks for terminal game conditions in the correct priority order:
         1. Checkmate: The active player has no legal moves and their king is in check.
         2. Stalemate: The active player has no legal moves but their king is safe.
-        3. Threefold repetition: the same position has occurred three times.
-        4. 50-Move Rule: 100 half-moves (plies) have occurred without a capture (or pawn push).
+        3. Insufficient material: neither side can possibly deliver checkmate.
+        4. Threefold repetition: the same position has occurred three times.
+        5. 50-Move Rule: 100 half-moves (plies) have occurred without a capture (or pawn push).
         If none of these conditions are met, the game is flagged as ongoing.
     
         @calls has_any_legal_moves()
         @calls rules.king_in_check()
+        @calls is_insufficient_material()
         @calls _repetition_count()
         @return Game_status The current status of the game (e.g., ONGOING, WHITE_WINS, STALEMATE).
         """
@@ -514,6 +563,10 @@ class Engine:
                 return self.game_status
             # Here other states will come later on, like Stale-Mate, Draw by insufficient/50
             self.game_status = Game_status.STALEMATE
+            return self.game_status
+        # Draw by insufficient material (dead position)
+        if self.is_insufficient_material():
+            self.game_status = Game_status.DRAW_INSUFFICIENT_MATERIAL
             return self.game_status
         # Draw by threefold repetition
         if self._repetition_count() >= 3:

@@ -1,4 +1,6 @@
-"""Checkmate, stalemate, the 50-move rule, and threefold repetition."""
+"""Checkmate, stalemate, the 50-move rule, repetition, and insufficient material."""
+
+import pytest
 
 from Engine.chess_engine import Game_status, Move
 from tests.support import find_move, load_position, play
@@ -172,3 +174,50 @@ def test_illegal_en_passant_does_not_change_position_identity():
     assert with_last_move._legal_en_passant_target() is None
     assert with_last_move.position_key() == without_last_move.position_key()
 
+
+# ----------------------------------  Insufficient material  ----------------------------------
+
+
+@pytest.mark.parametrize(
+    "fen",
+    [
+        "4k3/8/8/8/8/8/8/4K3 w - - 0 1",  # king vs king
+        "4k3/8/8/8/8/8/8/2B1K3 w - - 0 1",  # king + bishop vs king
+        "4k3/8/8/8/8/8/8/1N2K3 w - - 0 1",  # king + knight vs king
+        "4kb2/8/8/8/8/8/8/2B1K3 w - - 0 1",  # bishops on the same colour
+    ],
+)
+def test_insufficient_material_is_a_draw(fen):
+    engine = load_position(fen)
+
+    assert engine.is_insufficient_material() is True
+    assert (
+        engine.evaluate_game_status()
+        is Game_status.DRAW_INSUFFICIENT_MATERIAL
+    )
+
+
+@pytest.mark.parametrize(
+    "fen",
+    [
+        "4k3/8/8/8/8/8/8/R3K3 w - - 0 1",  # rook
+        "4k3/8/8/8/8/8/4P3/4K3 w - - 0 1",  # pawn
+        "2b1k3/8/8/8/8/8/8/2B1K3 w - - 0 1",  # opposite-colour bishops
+        "k3n3/8/8/8/8/8/8/2B1K3 w - - 0 1",  # bishop vs knight
+        "4k3/8/8/8/8/8/8/1N2KN2 w - - 0 1",  # two knights vs king
+        "4k3/8/8/8/8/8/8/2B1KB2 w - - 0 1",  # two bishops vs king
+    ],
+)
+def test_sufficient_material_is_not_a_draw(fen):
+    engine = load_position(fen)
+
+    assert engine.is_insufficient_material() is False
+    assert engine.evaluate_game_status() is Game_status.ONGOING
+
+
+def test_promotion_to_a_queen_is_not_insufficient_material():
+    engine = load_position("4k3/1P6/8/8/8/8/8/4K3 w - - 0 1")
+
+    engine.confirm_move(find_move(engine, (1, 1), (0, 1), promoted_to="wQ"))
+
+    assert engine.is_insufficient_material() is False
