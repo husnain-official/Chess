@@ -129,6 +129,8 @@ class Engine:
         self.rules = Move_validator(self.board_state, self.logs)     # Instance for move-validation/generation
         # Derive the phase from the actual material so custom starting boards stay accurate.
         self.phase_value = self.calculate_phase_value()
+        # Repetition history always contains the position currently on the board.
+        self.logs.position_history = [self.position_key()]
 
     # ---- Main-Flow ----
     def confirm_move(self,
@@ -163,6 +165,9 @@ class Engine:
         
         # 6. Update the turn to move
         self.white_to_move = not(self.white_to_move)  # will change only at the end
+
+        # 7. Record the new position for threefold-repetition detection
+        self.logs.position_history.append(self.position_key())
 
         return
     # 
@@ -211,7 +216,11 @@ class Engine:
         # 7. NOTE: Updating white_to_move is solely the Engine's responsibility
         self.white_to_move = not(self.white_to_move) 
 
-        # 8. A move can only be undone from a position that was playable, so a
+        # 8. Drop the position this move created from the repetition history.
+        if len(self.logs.position_history) > 1:
+            self.logs.position_history.pop()
+
+        # 9. A move can only be undone from a position that was playable, so a
         #    terminal status left over from the move just undone must be cleared.
         if self.game_status is not Game_status.ONGOING:
             self.evaluate_game_status()
@@ -263,6 +272,12 @@ class Engine:
         # 7. NOTE: Updating white_to_move is solely the Engine's responsibility
         self.white_to_move = not(self.white_to_move) 
 
+        # 8. Re-record the position for threefold-repetition detection.
+        self.logs.position_history.append(self.position_key())
+
+        # 9. The redone move may end the game (mate, stalemate, or a draw).
+        self.evaluate_game_status()
+
         return
     #
      # ---- Cloning (for search/bot use, must never share mutable state with the original) ----
@@ -309,11 +324,106 @@ class Engine:
         new_engine.logs.undo_stack = self.logs.undo_stack.copy()
         new_engine.logs.redo_stack = self.logs.redo_stack.copy()
         new_engine.logs.moves_since_last_capture = self.logs.moves_since_last_capture
+        # Position keys are immutable strings, so a shallow copy is enough.
+        new_engine.logs.position_history = self.logs.position_history.copy()
 
         # 5. new_engine.rules was already built inside Engine() above, pointing at
         #    new_engine's own board_state/logs - nothing left to rewire.
 
         return new_engine
+
+    # ---- Position identity / draw rules ----
+    def position_key(self) -> str:
+        """
+        @brief Builds the FIDE identity of the current position.
+
+        @details Two positions repeat only when all of the following match:
+                 the piece placement, the side to move, both players' castling
+                 rights, and a *legal* en-passant capture being available.
+                 The en-passant square is deliberately excluded when no legal
+                 en-passant capture exists, as required by the standard rules.
+
+        @return A compact, hashable string used by the repetition history.
+        """
+        board = "".join(map("".join, self.board_state.board))
+        rights = "".join(
+            (
+                "K" if self.castling_right.white_king_side_rights else "",
+                "Q" if self.castling_right.white_queen_side_rights else "",
+                "k" if self.castling_right.black_king_side_rights else "",
+                "q" if self.castling_right.black_queen_side_rights else "",
+            )
+        ) or "-"
+        ep_target = self._legal_en_passant_target()
+        ep = f"{ep_target[0]}{ep_target[1]}" if ep_target else "-"
+        side = "w" if self.white_to_move else "b"
+        return f"{board}|{side}|{rights}|{ep}"
+
+    def _legal_en_passant_target(self) -> tuple[int, int] | None:
+        """
+        @brief Returns the en-passant target square only when a legal capture exists.
+
+        @details The last move must be an enemy pawn's double step and the side
+                 to move must have an adjacent pawn whose en-passant capture does
+                 not leave its own king in check. This mirrors the rule that an
+                 en-passant square only distinguishes positions when the capture
+                 is actually playable.
+        """
+        if not self.logs.undo_stack:
+            return None
+
+        last_move = self.logs.undo_stack[-1].move
+        if last_move.piece_moved[1] != "p" or last_move.end_sq is None:
+            return None
+
+        start_row, start_col = last_move.start_sq
+        end_row, end_col = last_move.end_sq
+        if start_col != end_col or abs(end_row - start_row) != 2:
+            return None
+
+        side_to_move = "w" if self.white_to_move else "b"
+        # The pawn that just moved belongs to the opponent of the side to move.
+        if last_move.piece_moved[0] == side_to_move:
+            return None
+
+        target = ((start_row + end_row) // 2, end_col)
+        own_pawn = side_to_move + "p"
+        for col in (end_col - 1, end_col + 1):
+            if not (0 <= col < 8):
+                continue
+            if self.board_state.board[end_row][col] != own_pawn:
+                continue
+            candidate = Move(
+                start_sq=(end_row, col),
+                end_sq=target,
+                piece_moved=own_pawn,
+                piece_captured=last_move.piece_moved,
+                is_enpassant=True,
+            )
+            if self._is_legal_without_state_change(candidate):
+                return target
+        return None
+
+    def _is_legal_without_state_change(self, move: Move) -> bool:
+        """Checks a single move's legality while leaving the board untouched."""
+        legal = self.rules.pseudo_to_strict_legal(
+            self.current_kings_position(),
+            self.white_to_move,
+            [move],
+            stop_early=True,
+        )
+        return bool(legal)
+
+    def _repetition_count(self) -> int:
+        """
+        @brief Number of times the current position has occurred in this game.
+
+        @details The history always ends with the current position, so a normal
+                 game returns at least 1. The fallback keeps the method safe if a
+                 caller has replaced the board without refreshing the history.
+        """
+        current = self.position_key()
+        return max(1, self.logs.position_history.count(current))
 
     # ---- Helpers ----
     def update_kings_position(self, location:tuple[int,int],piece:str):
@@ -386,11 +496,13 @@ class Engine:
         Checks for terminal game conditions in the correct priority order:
         1. Checkmate: The active player has no legal moves and their king is in check.
         2. Stalemate: The active player has no legal moves but their king is safe.
-        3. 50-Move Rule: 100 half-moves (plies) have occurred without a capture (or pawn push).
+        3. Threefold repetition: the same position has occurred three times.
+        4. 50-Move Rule: 100 half-moves (plies) have occurred without a capture (or pawn push).
         If none of these conditions are met, the game is flagged as ongoing.
     
         @calls has_any_legal_moves()
         @calls rules.king_in_check()
+        @calls _repetition_count()
         @return Game_status The current status of the game (e.g., ONGOING, WHITE_WINS, STALEMATE).
         """
         # Checkmate/Stalemate
@@ -402,6 +514,10 @@ class Engine:
                 return self.game_status
             # Here other states will come later on, like Stale-Mate, Draw by insufficient/50
             self.game_status = Game_status.STALEMATE
+            return self.game_status
+        # Draw by threefold repetition
+        if self._repetition_count() >= 3:
+            self.game_status = Game_status.DRAW_BY_REPETITION
             return self.game_status
         # Draw by 50 moves
         count = self.logs.moves_since_last_capture 
@@ -1355,6 +1471,7 @@ class Move_log_system:
     def __init__(self):
         self.undo_stack:list[Move_log_entry] = []       # Everytime a move is made, it is stored in this 
         self.redo_stack:list[Move_log_entry] = []       # After every undo the popped entry is pushed into here   
+        self.position_history: list[str] = []           # Every position reached, for threefold repetition
         #
         self.moves_since_last_capture = 0           # Used for the 50-move rule (Draw condition)
     # 

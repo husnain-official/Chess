@@ -82,6 +82,10 @@ def load_position(fen: str = START_FEN, last_move: Move | None = None) -> Engine
     if last_move is not None:
         engine.logs.add_entry(last_move)
 
+    # The engine was constructed at the standard start position; replace its
+    # repetition baseline with the position actually loaded.
+    engine.logs.position_history = [engine.position_key()]
+
     return engine
 
 
@@ -202,4 +206,5 @@ def mirror(engine: Engine) -> Engine:
                 mirrored.black_king = (row, col)
 
     mirrored.phase_value = engine.phase_value
+    mirrored.logs.position_history = [mirrored.position_key()]
     return mirrored

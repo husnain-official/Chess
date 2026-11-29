@@ -24,6 +24,13 @@ OPENING = [
     ((0, 6), (2, 5)),  # Nf6
 ]
 
+KNIGHT_SHUFFLE = [
+    ((7, 6), (5, 5)),  # Nf3
+    ((0, 6), (2, 5)),  # Nf6
+    ((5, 5), (7, 6)),  # Ng1
+    ((2, 5), (0, 6)),  # Ng8
+]
+
 PROMOTION_FEN = "r1bqkbnr/1Ppppppp/8/8/8/8/P1PPPPPP/RNBQKBNR w KQkq - 0 1"
 
 
@@ -218,3 +225,34 @@ def test_phase_restored_after_promotion_capture():
 
     assert engine.phase_value == true_phase(engine)
     assert engine.evaluate() == before_eval
+
+
+def test_position_history_tracks_every_ply():
+    engine = load_position()
+    play(engine, KNIGHT_SHUFFLE)
+
+    assert len(engine.logs.position_history) == len(engine.logs.undo_stack) + 1
+
+    engine.undo_move()
+    assert len(engine.logs.position_history) == len(engine.logs.undo_stack) + 1
+    assert engine.logs.position_history[-1] == engine.position_key()
+
+
+def test_undo_and_redo_restore_repetition_history_and_status():
+    engine = load_position()
+    play(engine, KNIGHT_SHUFFLE * 2)
+
+    assert engine.evaluate_game_status() is Game_status.DRAW_BY_REPETITION
+    history_at_draw = list(engine.logs.position_history)
+
+    engine.undo_move()
+
+    assert engine.game_status is Game_status.ONGOING
+    assert len(engine.logs.position_history) == len(history_at_draw) - 1
+    assert engine.logs.position_history[-1] == engine.position_key()
+
+    engine.redo_move()
+
+    assert engine.game_status is Game_status.DRAW_BY_REPETITION
+    assert engine.logs.position_history == history_at_draw
+

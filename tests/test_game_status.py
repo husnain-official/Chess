@@ -1,7 +1,14 @@
-"""Checkmate, stalemate, and the 50-move rule."""
+"""Checkmate, stalemate, the 50-move rule, and threefold repetition."""
 
-from Engine.chess_engine import Game_status
+from Engine.chess_engine import Game_status, Move
 from tests.support import find_move, load_position, play
+
+KNIGHT_SHUFFLE = [
+    ((7, 6), (5, 5)),  # Nf3
+    ((0, 6), (2, 5)),  # Nf6
+    ((5, 5), (7, 6)),  # Ng1
+    ((2, 5), (0, 6)),  # Ng8
+]
 
 
 def test_fools_mate_is_black_win():
@@ -82,3 +89,86 @@ def test_captures_reset_the_50_move_counter():
 
     engine.confirm_move(find_move(engine, (3, 1), (2, 2)))  # Bxc6
     assert engine.logs.moves_since_last_capture == 0
+
+
+# ----------------------------------  Threefold repetition  ----------------------------------
+
+
+def test_two_occurrences_are_not_a_draw():
+    engine = load_position()
+    play(engine, KNIGHT_SHUFFLE)
+
+    assert engine._repetition_count() == 2
+    assert engine.evaluate_game_status() is Game_status.ONGOING
+
+
+def test_three_occurrences_are_a_draw():
+    engine = load_position()
+    play(engine, KNIGHT_SHUFFLE * 2)
+
+    assert engine._repetition_count() == 3
+    assert engine.evaluate_game_status() is Game_status.DRAW_BY_REPETITION
+
+
+def test_position_key_includes_side_to_move():
+    white = load_position("4k3/8/8/8/8/8/8/4K3 w - - 0 1")
+    black = load_position("4k3/8/8/8/8/8/8/4K3 b - - 0 1")
+
+    assert white.position_key() != black.position_key()
+
+
+def test_position_key_includes_castling_rights():
+    with_rights = load_position("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1")
+    without_rights = load_position("r3k2r/8/8/8/8/8/8/R3K2R w - - 0 1")
+
+    assert with_rights.position_key() != without_rights.position_key()
+
+
+def test_rook_shuffle_does_not_repeat_the_original_position_after_losing_rights():
+    engine = load_position("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1")
+    original_key = engine.position_key()
+    shuffle = [
+        ((7, 7), (7, 6)),  # Rh1-g1, loses white king-side rights
+        ((0, 7), (0, 6)),  # Rh8-g8, loses black king-side rights
+        ((7, 6), (7, 7)),  # Rg1-h1
+        ((0, 6), (0, 7)),  # Rg8-h8
+    ]
+
+    play(engine, shuffle)
+
+    # Same board and side to move, but castling rights are permanently gone.
+    assert engine.board_state.board == load_position(
+        "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1"
+    ).board_state.board
+    assert engine.position_key() != original_key
+    assert engine.evaluate_game_status() is Game_status.ONGOING
+
+    play(engine, shuffle)
+    assert engine.evaluate_game_status() is Game_status.ONGOING  # second time
+
+    play(engine, shuffle)
+    assert engine.evaluate_game_status() is Game_status.DRAW_BY_REPETITION
+
+
+def test_position_key_includes_legal_en_passant_availability():
+    last_move = Move(start_sq=(6, 4), end_sq=(4, 4), piece_moved="wp")
+    fen = "4k3/8/8/8/3pP3/8/8/4K3 b - - 0 1"
+
+    with_ep = load_position(fen, last_move=last_move)
+    without_ep = load_position(fen)
+
+    assert with_ep._legal_en_passant_target() == (5, 4)
+    assert with_ep.position_key() != without_ep.position_key()
+
+
+def test_illegal_en_passant_does_not_change_position_identity():
+    # bxc3 e.p. would expose the black king on a4 to the rook on h4.
+    last_move = Move(start_sq=(6, 2), end_sq=(4, 2), piece_moved="wp")
+    fen = "8/8/8/8/kpP4R/8/8/K7 b - - 0 1"
+
+    with_last_move = load_position(fen, last_move=last_move)
+    without_last_move = load_position(fen)
+
+    assert with_last_move._legal_en_passant_target() is None
+    assert with_last_move.position_key() == without_last_move.position_key()
+
