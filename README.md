@@ -45,6 +45,18 @@ pip install pygame
 python -m Game_loop.main
 ```
 
+## Building the Windows executable
+
+Install the build dependency into the existing virtual environment, then run the build script:
+
+```powershell
+.venv\Scripts\python.exe -m pip install -r requirements-build.txt
+.\build_windows.ps1
+```
+
+The standalone executable is written to `dist\Tabiya.exe`. It bundles Python, Pygame, and all
+image assets, so it can be copied to another Windows machine without installing Python.
+
 ## Controls
 
 | Input | Action |

@@ -5,6 +5,7 @@ import threading
 from Engine.chess_engine import Engine, Move, Game_status
 from Front_end.board import Board_visuals
 from Engine.chess_bot import Bot
+from resource_paths import resource_path
 
 """ ----------------------------------  INITILIZATION  ---------------------------------- """
 screen_eval_bar_width = (
@@ -20,7 +21,7 @@ screen = pygame.display.set_mode((screen_width, screen_height))
 pygame.display.set_caption("Tabiya")
 try:
     # Load the image for the window icon (usually 32x32 or 64x64 pixels is best)
-    icon = pygame.image.load('./Assets/Logo.png')
+    icon = pygame.image.load(resource_path("Assets", "Logo.png"))
     pygame.display.set_icon(icon)
 except FileNotFoundError:
     print("Warning: 'logo.png' not found. Cannot set window icon.")
@@ -611,7 +612,7 @@ class App:
         and mouse support, utilizing highlighted boundaries for selection.
         Includes an interactive background board that highlights on mouse hover,
         unless the cursor is currently over a menu option or outside the window.
-        Now dynamically loads a random background image from the './Assets' folder.
+        Now dynamically loads a random background image from the bundled Assets folder.
         """
         import os
         import random
@@ -627,7 +628,7 @@ class App:
 
         # --- NEW: Random Background Image Logic ---
         bg_image = None
-        assets_dir = "./Assets/BG"
+        assets_dir = resource_path("Assets", "BG")
         try:
             # Scan the directory and filter for standard image extensions
             valid_extensions = (".png", ".jpg", ".jpeg")
