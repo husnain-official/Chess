@@ -1344,6 +1344,26 @@ class Move_validator:
         # *** Check-02 *** | Initial check: Did we already lose all rights?
         if not king_side_rights and not queen_side_rights:
             return (False, False)
+
+        # *** Check-03 *** | A right is only usable while its rook is still on
+        # the home square. This matters for hand-built positions and future FEN
+        # loading, where a stale rights flag could otherwise invent a castle.
+        rook_type = "wR" if white_to_move else "bR"
+        side_prefix = "w" if white_to_move else "b"
+        king_side_rook_sq = CASTLE_ROOK_SQUARES[side_prefix + "K"][0]
+        queen_side_rook_sq = CASTLE_ROOK_SQUARES[side_prefix + "Q"][0]
+        if (
+            king_side_rights
+            and self.board_state.get_selected_piece(king_side_rook_sq) != rook_type
+        ):
+            king_side_rights = False
+        if (
+            queen_side_rights
+            and self.board_state.get_selected_piece(queen_side_rook_sq) != rook_type
+        ):
+            queen_side_rights = False
+        if not king_side_rights and not queen_side_rights:
+            return (False, False)
         
         # Flow-01 | Is the king currently in check? (Cannot castle out of check)
         if self.king_in_check(white_to_move, start_sq):
