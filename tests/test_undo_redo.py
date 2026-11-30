@@ -281,3 +281,45 @@ def test_undo_from_insufficient_material_clears_the_draw():
         engine.game_status
         is Game_status.DRAW_INSUFFICIENT_MATERIAL
     )
+
+
+def test_random_games_round_trip_through_undo_and_redo():
+    rng = random.Random(20261130)
+
+    for _ in range(3):
+        engine = load_position()
+        snapshots = [snapshot(engine)]
+
+        for _ in range(rng.randint(16, 28)):
+            moves = all_legal_moves(engine)
+            if not moves:
+                break
+            engine.confirm_move(rng.choice(moves))
+            snapshots.append(snapshot(engine))
+
+        for expected in reversed(snapshots[:-1]):
+            engine.undo_move()
+            assert_same_state(engine, expected)
+
+        for expected in snapshots[1:]:
+            engine.redo_move()
+            assert_same_state(engine, expected)
+
+        assert len(engine.logs.position_history) == len(engine.logs.undo_stack) + 1
+        assert engine.logs.position_history[-1] == engine.position_key()
+
+
+def test_new_move_after_undo_clears_redo_and_truncates_history():
+    engine = load_position()
+    play(engine, OPENING[:4])
+    engine.undo_move()
+
+    history_after_undo = list(engine.logs.position_history)
+    assert engine.logs.redo_stack
+
+    engine.confirm_move(all_legal_moves(engine)[0])
+
+    assert engine.logs.redo_stack == []
+    assert len(engine.logs.position_history) == len(history_after_undo) + 1
+    assert engine.logs.position_history[:-1] == history_after_undo
+    assert engine.logs.position_history[-1] == engine.position_key()
