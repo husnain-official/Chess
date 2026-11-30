@@ -1,5 +1,6 @@
 """Bot search behaviour: iterative deepening, time limits, and position safety."""
 
+import threading
 import time
 
 from Engine.chess_bot import Bot
@@ -66,3 +67,71 @@ def test_bot_returns_a_legal_move_when_the_deadline_is_already_gone():
     move = Bot(depth=5, time_limit=0).choose_move(engine.clone())
 
     assert move in all_legal_moves(engine)
+
+
+def test_lightweight_mode_applies_and_reverts_without_history_records():
+    engine = load_position(MIDGAME_FEN)
+    board_before = [row[:] for row in engine.board_state.board]
+    rights_before = (
+        engine.castling_right.white_king_side_rights,
+        engine.castling_right.white_queen_side_rights,
+        engine.castling_right.black_king_side_rights,
+        engine.castling_right.black_queen_side_rights,
+    )
+    clock_before = engine.logs.moves_since_last_capture
+    phase_before = engine.phase_value
+    key_before = engine.position_key()
+    move = all_legal_moves(engine)[0]
+
+    engine.set_search_mode(True)
+    engine.confirm_move(move)
+
+    assert engine.logs.undo_stack == []
+    assert engine.logs.position_history == [key_before]
+    assert engine.logs.last_move == move
+    assert engine.board_state.board != board_before
+
+    engine.undo_move()
+
+    assert engine.board_state.board == board_before
+    assert engine.white_to_move is True
+    assert (
+        engine.castling_right.white_king_side_rights,
+        engine.castling_right.white_queen_side_rights,
+        engine.castling_right.black_king_side_rights,
+        engine.castling_right.black_queen_side_rights,
+    ) == rights_before
+    assert engine.logs.moves_since_last_capture == clock_before
+    assert engine.logs.last_move is None
+    assert engine.phase_value == phase_before
+    assert engine.logs.undo_stack == []
+
+    engine.set_search_mode(False)
+
+
+def test_bot_search_leaves_the_clone_history_untouched():
+    engine = load_position(MIDGAME_FEN)
+    clone = engine.clone()
+    history_before = list(clone.logs.position_history)
+    counts_before = clone.logs.position_counts.copy()
+
+    move = Bot(depth=2).choose_move(clone)
+
+    assert move in all_legal_moves(engine)
+    assert clone.logs.undo_stack == []
+    assert clone.logs.position_history == history_before
+    assert clone.logs.position_counts == counts_before
+    assert clone.search_mode is False
+
+
+def test_bot_honours_an_external_stop_event():
+    stop_event = threading.Event()
+    stop_event.set()
+    engine = load_position(MIDGAME_FEN)
+    clone = engine.clone()
+
+    move = Bot(depth=8, stop_event=stop_event).choose_move(clone)
+
+    assert move in all_legal_moves(engine)
+    assert clone.logs.undo_stack == []
+    assert clone.search_mode is False
