@@ -509,6 +509,41 @@ class Engine:
         else:
             return self.black_king
     # 
+    def all_legal_moves(self, stop_early: bool = False) -> list[Move]:
+        """
+        @brief Enumerates strictly legal moves for the side to move.
+
+        @details
+        Centralises the board scan used by checkmate detection, the bot, and the
+        test helpers. Only pieces belonging to the active colour are considered;
+        the per-piece validator also enforces that contract. When ``stop_early``
+        is True the scan returns as soon as one legal move is found, which is
+        sufficient for checkmate/stalemate detection.
+
+        @param stop_early Return after the first legal move instead of collecting all.
+        @return A list of strictly legal Move objects for the active colour.
+        """
+        own_color = "w" if self.white_to_move else "b"
+        kings_pos = self.current_kings_position()
+        legal_moves: list[Move] = []
+        for row in range(8):
+            for col in range(8):
+                piece = self.board_state.get_selected_piece((row, col))
+                if piece == ".." or piece[0] != own_color:
+                    continue
+                piece_moves = self.rules.get_move_suggestions(
+                    (row, col),
+                    kings_pos,
+                    self.white_to_move,
+                    stop_early=stop_early,
+                    check_castling=True,
+                    rights=self.castling_right,
+                )
+                legal_moves.extend(piece_moves)
+                if stop_early and legal_moves:
+                    return legal_moves
+        return legal_moves
+
     def has_any_legal_moves(self) -> bool:
         """
         @brief Determines if the current player has any valid moves available.
@@ -519,21 +554,10 @@ class Engine:
         Implements an early exit: the moment one legal move is found, it halts and returns True. 
         If this returns False, the game state is either Checkmate or Stalemate.
     
-        @calls rules.get_move_suggestions()
+        @calls all_legal_moves()
         @return bool True if at least one strictly legal move exists, False otherwise.
         """
-        own_color = "w" if self.white_to_move else "b"
-        kings_pos = self.current_kings_position()
-        for row in range(8):
-            for col in range(8):
-                piece = self.board_state.get_selected_piece((row,col))
-                if piece == ".." or piece[0] != own_color:
-                    continue
-                start_sq = (row, col)
-                legal_moves = self.rules.get_move_suggestions(start_sq, kings_pos, self.white_to_move, stop_early=True, check_castling=True, rights= self.castling_right)
-                if legal_moves:
-                    return True
-        return False
+        return bool(self.all_legal_moves(stop_early=True))
     # 
     def evaluate_game_status(self):
         """
@@ -817,6 +841,12 @@ class Move_validator:
         piece = self.board_state.get_selected_piece(start_sq) 
         if piece == "..":
             return []
+        # The public generator must never produce moves for the side that is not
+        # to move, even when a caller passes a square directly (custom positions
+        # and future FEN loading are the main reasons this guard matters).
+        expected_color = "w" if white_to_move else "b"
+        if piece[0] != expected_color:
+            return []
         piece_type = piece[1] # Extracts 'R', 'B', 'N', 'Q', 'K', or 'p'
         # 1. Generate Pseudo-Legal Moves based on Piece Type
         if piece_type == "R":
@@ -937,6 +967,12 @@ class Move_validator:
         strictly_legal_moves:list[Move] = []
 
         for move in pseudo_valid_moves:
+            # A king can never be captured. Such positions are already illegal,
+            # but filtering here keeps the public generator safe for hand-built
+            # boards and future position loaders.
+            if move.piece_captured and move.piece_captured[1] == "K":
+                continue
+
             # 1. Temporarily make the move
             self.board_state.apply_move(move)
 

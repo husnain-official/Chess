@@ -90,16 +90,7 @@ def load_position(fen: str = START_FEN, last_move: Move | None = None) -> Engine
 
 
 def all_legal_moves(engine: Engine) -> list[Move]:
-    moves: list[Move] = []
-    color = "w" if engine.white_to_move else "b"
-    for row in range(8):
-        for col in range(8):
-            piece = engine.board_state.board[row][col]
-            if piece != ".." and piece[0] == color:
-                moves.extend(
-                    engine.get_move_suggestions((row, col), False, True)
-                )
-    return moves
+    return engine.all_legal_moves()
 
 
 def perft(engine: Engine, depth: int) -> int:

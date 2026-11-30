@@ -94,21 +94,9 @@ class Bot:
     # ---- Helpers ----
     def _get_all_legal_moves(self) -> list[Move]:
         """
-        @brief Helper function to loop the board and fetch all valid moves for the active color.
+        @brief Helper function to fetch all legal moves for the active colour.
         """
-        legal = []
-        color = "w" if self.engine.white_to_move else "b"
-        for row in range(8):
-            for col in range(8):
-                piece = self.engine.board_state.get_selected_piece((row,col))
-                if piece != ".." and piece[0] == color:
-                    piece_moves = self.engine.get_move_suggestions(
-                        start_sq= (row,col),
-                        stop_early= False,
-                        check_castling= True
-                    )
-                    legal.extend(piece_moves)
-        return legal
+        return self.engine.all_legal_moves()
 
     def _order_moves(self, moves: list[Move]) -> list[Move]:
         def score(move):
