@@ -137,6 +137,51 @@ def test_en_passant_that_exposes_own_king_is_illegal():
     assert any(move.end_sq == (2, 4) for move in moves)
 
 
+def test_en_passant_requires_an_immediate_double_step():
+    # The pawn on d5 is adjacent, but the last move was a knight move, so
+    # there is no en-passant right.
+    last_move = Move(start_sq=(0, 1), piece_moved="bN", end_sq=(2, 2))
+    engine = load_position("4k3/8/2n5/3pP3/8/8/8/4K3 w - - 0 1", last_move)
+
+    moves = engine.get_move_suggestions((3, 4), False, True)
+
+    assert not any(move.is_enpassant for move in moves)
+
+
+def test_en_passant_requires_the_captured_pawn_to_be_present():
+    # The log claims a double step, but the black pawn is missing from d5.
+    last_move = Move(start_sq=(1, 3), piece_moved="bp", end_sq=(3, 3))
+    engine = load_position("4k3/8/8/4P3/8/8/8/4K3 w - - 0 1", last_move)
+
+    moves = engine.get_move_suggestions((3, 4), False, True)
+
+    assert not any(move.is_enpassant for move in moves)
+
+
+def test_en_passant_requires_an_empty_target_square():
+    # A black knight occupies d6, the square the en-passant capture would use.
+    last_move = Move(start_sq=(1, 3), piece_moved="bp", end_sq=(3, 3))
+    engine = load_position("4k3/8/3n4/3pP3/8/8/8/4K3 w - - 0 1", last_move)
+
+    moves = engine.get_move_suggestions((3, 4), False, True)
+
+    assert not any(move.is_enpassant for move in moves)
+
+
+def test_position_key_does_not_mutate_the_board_for_invalid_en_passant():
+    # Regression: position_key() used to simulate an en-passant candidate and
+    # then re-inject the claimed captured pawn during revert, corrupting the
+    # board even though the pawn was absent.
+    last_move = Move(start_sq=(1, 3), piece_moved="bp", end_sq=(3, 3))
+    engine = load_position("4k3/8/8/4P3/8/8/8/4K3 w - - 0 1")
+    engine.logs.add_entry(last_move)
+    before = [row[:] for row in engine.board_state.board]
+
+    engine.position_key()
+
+    assert engine.board_state.board == before
+
+
 def test_castling_is_generated():
     engine = load_position()
     play(

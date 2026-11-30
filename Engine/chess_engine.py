@@ -373,11 +373,22 @@ class Engine:
             return None
 
         last_move = self.logs.undo_stack[-1].move
-        if last_move.piece_moved[1] != "p" or last_move.end_sq is None:
+        if (
+            not last_move.piece_moved
+            or last_move.piece_moved[1] != "p"
+            or last_move.end_sq is None
+        ):
             return None
 
         start_row, start_col = last_move.start_sq
         end_row, end_col = last_move.end_sq
+        if not (
+            0 <= start_row < 8
+            and 0 <= start_col < 8
+            and 0 <= end_row < 8
+            and 0 <= end_col < 8
+        ):
+            return None
         if start_col != end_col or abs(end_row - start_row) != 2:
             return None
 
@@ -393,15 +404,15 @@ class Engine:
                 continue
             if self.board_state.board[end_row][col] != own_pawn:
                 continue
-            candidate = Move(
-                start_sq=(end_row, col),
-                end_sq=target,
-                piece_moved=own_pawn,
-                piece_captured=last_move.piece_moved,
-                is_enpassant=True,
+            # Reuse the generator's full validation so the simulated candidate
+            # always has a real captured pawn and an empty target square.
+            candidates = self.rules.generate_pawn_valid_moves(
+                (end_row, col), self.white_to_move, last_move
             )
-            if self._is_legal_without_state_change(candidate):
-                return target
+            for candidate in candidates:
+                if candidate.is_enpassant and candidate.end_sq == target:
+                    if self._is_legal_without_state_change(candidate):
+                        return target
         return None
 
     def _is_legal_without_state_change(self, move: Move) -> bool:
@@ -1292,21 +1303,52 @@ class Move_validator:
                             valid_moves.append(Move(start_sq=start_sq, end_sq=target_loc, piece_moved=piece_moving, piece_captured=captured_piece))
 
         # 3. En-passant Logic 
-        if not last_move:   # if a last move is not passed i.e 1st move of the game
+        if not last_move or last_move.end_sq is None:
             return valid_moves
-        last_start_x , last_start_y = last_move.start_sq
+        if not last_move.piece_moved or last_move.piece_moved[1] != "p":
+            return valid_moves
+
+        last_start_x, last_start_y = last_move.start_sq
         last_end_x, last_end_y = last_move.end_sq
-        last_direction = - direction
-        # Check-01  Did the last move advance two squares?
-        double_step = last_end_x == (last_start_x + 2*last_direction)
-        # Check-02  Was the last piece moved a pawn?
-        was_pawn = last_move.piece_moved[1] == "p"
-        # Check-03  Is that pawn currently sitting immediately adjacent to our pawn?
-        is_adjacent = (abs(last_start_y - start_y) == 1 ) and (last_end_x == start_x)
-        # 4.2. 
-        if was_pawn and double_step and is_adjacent:
-            allowed_end = (start_x + direction, last_end_y)
-            valid_moves.append(Move(start_sq=start_sq, end_sq=allowed_end, piece_moved=piece_moving, piece_captured=last_move.piece_moved, is_enpassant=True))
+
+        # Check-01  The previous move must belong to the opponent.
+        opponent_color = "b" if white_to_move else "w"
+        if last_move.piece_moved[0] != opponent_color:
+            return valid_moves
+
+        # Check-02  It must be a straight two-square pawn advance.
+        if last_start_y != last_end_y or abs(last_end_x - last_start_x) != 2:
+            return valid_moves
+
+        # Check-03  Our pawn must be immediately beside the advanced pawn.
+        if last_end_x != start_x or abs(last_end_y - start_y) != 1:
+            return valid_moves
+
+        # Check-04  Defensive checks for custom boards: the captured pawn must
+        # still be on its destination, and the en-passant target must be empty.
+        if not (0 <= last_end_x < 8 and 0 <= last_end_y < 8):
+            return valid_moves
+        if (
+            self.board_state.get_selected_piece((last_end_x, last_end_y))
+            != last_move.piece_moved
+        ):
+            return valid_moves
+
+        target = (start_x + direction, last_end_y)
+        if not (0 <= target[0] < 8):
+            return valid_moves
+        if not self.board_state.is_empty_square(target):
+            return valid_moves
+
+        valid_moves.append(
+            Move(
+                start_sq=start_sq,
+                end_sq=target,
+                piece_moved=piece_moving,
+                piece_captured=last_move.piece_moved,
+                is_enpassant=True,
+            )
+        )
         return valid_moves
     #
     def is_castling_allowed(self, start_sq: tuple[int,int], white_to_move:bool,rights:Castling_rights|None=None) -> tuple[bool,bool] | None:
