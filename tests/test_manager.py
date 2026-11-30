@@ -13,7 +13,7 @@ import types
 from unittest.mock import MagicMock
 
 from Engine.chess_engine import Game_status
-from tests.support import find_move, load_position, play
+from tests.support import all_legal_moves, find_move, load_position, play
 
 
 def _install_pygame_stub() -> None:
@@ -36,6 +36,7 @@ def _install_pygame_stub() -> None:
 
 _install_pygame_stub()
 
+import Game_loop.main as game_loop_main  # noqa: E402  (import after the stub)
 from Game_loop.main import Game_manager  # noqa: E402  (import after the stub)
 
 
@@ -378,3 +379,77 @@ def test_manager_undo_and_redo_after_repetition_draw():
         is Game_status.DRAW_BY_REPETITION
     )
     assert manager.system_state == "FINISHED"
+
+
+def test_background_searches_create_fresh_bot_instances(monkeypatch):
+    created = []
+
+    class _FreshBot:
+        def __init__(self, *args, **kwargs):
+            self.stop_event = kwargs.get("stop_event")
+            created.append(self)
+
+        def choose_move(self, engine):
+            return all_legal_moves(engine)[0]
+
+    monkeypatch.setattr(game_loop_main, "Bot", _FreshBot)
+    manager = _manager(mode="BOT")
+    manager.engine = load_position()
+
+    manager.system_state = "BOT_TO_MOVE"
+    assert manager.start_bot_search() is True
+    assert _wait_for_bot(manager) is True
+
+    manager.system_state = "BOT_TO_MOVE"
+    assert manager.start_bot_search() is True
+    assert _wait_for_bot(manager) is True
+
+    assert len(created) == 2
+    assert created[0] is not created[1]
+    assert created[0].stop_event is not created[1].stop_event
+
+
+def test_cancelled_search_cannot_interfere_with_a_new_search(monkeypatch):
+    created = []
+
+    class _FreshBlockingBot:
+        def __init__(self, *args, **kwargs):
+            self.stop_event = kwargs.get("stop_event")
+            self.started = threading.Event()
+            self.release = threading.Event()
+            self.stopped = False
+            created.append(self)
+
+        def choose_move(self, engine):
+            self.started.set()
+            if self is created[0]:
+                self.release.wait(timeout=5)
+            return all_legal_moves(engine)[0]
+
+        def stop(self):
+            self.stopped = True
+            self.release.set()
+
+    monkeypatch.setattr(game_loop_main, "Bot", _FreshBlockingBot)
+    manager = _manager(mode="BOT")
+    manager.engine = load_position()
+
+    manager.system_state = "BOT_TO_MOVE"
+    assert manager.start_bot_search() is True
+    first = created[0]
+    assert first.started.wait(timeout=2) is True
+
+    manager.cancel_bot_search()
+    assert first.stopped is True
+    assert first.stop_event.is_set() is True
+
+    manager.system_state = "BOT_TO_MOVE"
+    assert manager.start_bot_search() is True
+    second = created[1]
+    assert _wait_for_bot(manager) is True
+
+    assert second.stop_event is not first.stop_event
+    assert second.stop_event.is_set() is False
+    # The cancelled worker's result was discarded; only the new search applied.
+    assert len(manager.engine.logs.undo_stack) == 1
+    assert manager.engine.white_to_move is False

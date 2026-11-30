@@ -176,7 +176,9 @@ class Game_manager:
         # Objects being used
         self.engine = Engine()
         self.game_UI = Board_visuals(screen, square_size, dimension)
-        self.bot = None  # Not created unless game mode is "BOT"
+        # Optional injected bot for tests/backwards compatibility. Normal
+        # background searches create a fresh Bot instead of reusing one.
+        self.bot = None
         self.bot_depth = bot_depth
         self.bot_time_limit = bot_time_limit
 
@@ -184,6 +186,8 @@ class Game_manager:
         self._bot_results: queue.Queue = queue.Queue()
         self._bot_search_id = 0
         self._bot_thread: threading.Thread | None = None
+        self._bot_instance: Bot | None = None
+        self._bot_stop_event: threading.Event | None = None
         self.last_bot_error: Exception | None = None
         self._state_before_pause = "RUNNING"
 
@@ -303,9 +307,10 @@ class Game_manager:
         # Never search from a position where the game has already ended.
         if self.engine.game_status is not Game_status.ONGOING:
             return
-        if not self.bot:
-            self.bot = Bot(depth=self.bot_depth, time_limit=self.bot_time_limit)
-        move = self.bot.choose_move(self.engine.clone())
+        bot = self.bot if self.bot is not None else Bot(
+            depth=self.bot_depth, time_limit=self.bot_time_limit
+        )
+        move = bot.choose_move(self.engine.clone())
         if move:
             self.engine.confirm_move(move)
             self.eval_perc = self.engine.get_eval_percentages()
@@ -331,9 +336,16 @@ class Game_manager:
         self.last_bot_error = None
         token = self._bot_search_id
         position = self.engine.clone()
+        stop_event = threading.Event()
+        # A fresh instance keeps stop/deadline state local to this search. An
+        # injected bot is retained for test/backwards-compatibility purposes.
         bot = self.bot if self.bot is not None else Bot(
-            depth=self.bot_depth, time_limit=self.bot_time_limit
+            depth=self.bot_depth,
+            time_limit=self.bot_time_limit,
+            stop_event=stop_event,
         )
+        self._bot_stop_event = stop_event
+        self._bot_instance = bot
 
         self._bot_thread = threading.Thread(
             target=self._run_bot_search,
@@ -370,6 +382,8 @@ class Game_manager:
                 continue
 
             self._bot_thread = None
+            self._bot_instance = None
+            self._bot_stop_event = None
             if error is not None:
                 self.last_bot_error = error
                 print(f"[BOT] search failed: {error!r}", file=sys.stderr)
@@ -407,27 +421,24 @@ class Game_manager:
         self._invalidate_bot_search()
 
     def _invalidate_bot_search(self) -> None:
+        # Signal the old worker before discarding its token so a running search
+        # stops at its next safe point instead of competing with a new one.
+        if self._bot_stop_event is not None:
+            self._bot_stop_event.set()
+        if self._bot_instance is not None:
+            stop = getattr(self._bot_instance, "stop", None)
+            if callable(stop):
+                stop()
+
         self._bot_search_id += 1
         self._bot_thread = None
+        self._bot_instance = None
+        self._bot_stop_event = None
         while True:
             try:
                 self._bot_results.get_nowait()
             except queue.Empty:
                 break
-
-        # if not self.bot:
-        #     self.bot = Bot(depth = 5)   # <- bump temporarily, this was 3
-        #
-        # if not hasattr(self, "_profiled_once"):
-        #     import cProfile, pstats
-        #     profiler = cProfile.Profile()
-        #     profiler.enable()
-        #     move = self.bot.choose_move(self.engine.clone())
-        #     profiler.disable()
-        #     pstats.Stats(profiler).sort_stats('cumulative').print_stats(15)
-        #     self._profiled_once = True
-        # else:
-        #     move = self.bot.choose_move(self.engine.clone())
 
     def manage_left_arrow(self):
         if self.system_state not in ["RUNNING", "FINISHED", "BOT_THINKING"]:
