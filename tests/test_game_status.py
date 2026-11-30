@@ -175,6 +175,52 @@ def test_illegal_en_passant_does_not_change_position_identity():
     assert with_last_move.position_key() == without_last_move.position_key()
 
 
+# ----------------------------------  Incremental repetition counts  --------------------------
+
+
+def test_incremental_position_counts_follow_undo_and_redo():
+    engine = load_position()
+    original_key = engine.position_key()
+
+    assert engine.logs.position_counts == {original_key: 1}
+
+    play(engine, KNIGHT_SHUFFLE * 2)
+
+    assert engine.logs.position_counts[original_key] == 3
+    assert engine._repetition_count() == 3
+
+    engine.undo_move()
+    assert engine.logs.position_counts[original_key] == 2
+
+    engine.redo_move()
+    assert engine.logs.position_counts[original_key] == 3
+
+
+def test_repetition_count_does_not_rebuild_the_position_key(monkeypatch):
+    engine = load_position()
+
+    def forbidden_rebuild():
+        raise AssertionError("_repetition_count must use the incremental history")
+
+    monkeypatch.setattr(engine, "position_key", forbidden_rebuild)
+
+    assert engine._repetition_count() == 1
+
+
+def test_clone_copies_position_counts_independently():
+    engine = load_position()
+    original_key = engine.position_key()
+    play(engine, KNIGHT_SHUFFLE)
+
+    clone = engine.clone()
+    assert clone.logs.position_counts == engine.logs.position_counts
+
+    play(clone, KNIGHT_SHUFFLE)  # reach the original identity a third time
+
+    assert clone.logs.position_counts[original_key] == 3
+    assert engine.logs.position_counts[original_key] == 2
+
+
 # ----------------------------------  Insufficient material  ----------------------------------
 
 

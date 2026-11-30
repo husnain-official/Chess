@@ -130,7 +130,7 @@ class Engine:
         # Derive the phase from the actual material so custom starting boards stay accurate.
         self.phase_value = self.calculate_phase_value()
         # Repetition history always contains the position currently on the board.
-        self.logs.position_history = [self.position_key()]
+        self.logs.reset_position_history(self.position_key())
 
     # ---- Main-Flow ----
     def confirm_move(self,
@@ -166,8 +166,10 @@ class Engine:
         # 6. Update the turn to move
         self.white_to_move = not(self.white_to_move)  # will change only at the end
 
-        # 7. Record the new position for threefold-repetition detection
-        self.logs.position_history.append(self.position_key())
+        # 7. Record the new position for threefold-repetition detection.
+        # Build the identity once and let the log update both the list and the
+        # incremental counts.
+        self.logs.append_position(self.position_key())
 
         return
     # 
@@ -217,8 +219,7 @@ class Engine:
         self.white_to_move = not(self.white_to_move) 
 
         # 8. Drop the position this move created from the repetition history.
-        if len(self.logs.position_history) > 1:
-            self.logs.position_history.pop()
+        self.logs.pop_position()
 
         # 9. A move can only be undone from a position that was playable, so a
         #    terminal status left over from the move just undone must be cleared.
@@ -273,7 +274,7 @@ class Engine:
         self.white_to_move = not(self.white_to_move) 
 
         # 8. Re-record the position for threefold-repetition detection.
-        self.logs.position_history.append(self.position_key())
+        self.logs.append_position(self.position_key())
 
         # 9. The redone move may end the game (mate, stalemate, or a draw).
         self.evaluate_game_status()
@@ -324,8 +325,9 @@ class Engine:
         new_engine.logs.undo_stack = self.logs.undo_stack.copy()
         new_engine.logs.redo_stack = self.logs.redo_stack.copy()
         new_engine.logs.moves_since_last_capture = self.logs.moves_since_last_capture
-        # Position keys are immutable strings, so a shallow copy is enough.
+        # Position keys are immutable strings, so shallow copies are enough.
         new_engine.logs.position_history = self.logs.position_history.copy()
+        new_engine.logs.position_counts = self.logs.position_counts.copy()
 
         # 5. new_engine.rules was already built inside Engine() above, pointing at
         #    new_engine's own board_state/logs - nothing left to rewire.
@@ -430,11 +432,18 @@ class Engine:
         @brief Number of times the current position has occurred in this game.
 
         @details The history always ends with the current position, so a normal
-                 game returns at least 1. The fallback keeps the method safe if a
-                 caller has replaced the board without refreshing the history.
+                 game returns at least 1. The current key is read from the end of
+                 the history and counted from the incremental map maintained by
+                 ``Move_log_system``; no full position rebuild or list scan is
+                 needed during ordinary play.
         """
-        current = self.position_key()
-        return max(1, self.logs.position_history.count(current))
+        history = self.logs.position_history
+        if not history:
+            current = self.position_key()
+            self.logs.reset_position_history(current)
+        else:
+            current = history[-1]
+        return max(1, self.logs.position_counts.get(current, 0))
 
     def is_insufficient_material(self) -> bool:
         """
@@ -1610,22 +1619,48 @@ class Move_log_system:
     Additionally, it tracks state-dependent chess mechanics, such as the 50-move rule 
     counter and immediate en-passant vulnerabilities.
     
-    @note The 50-move counter currently uses a single-variable cache for undo operations. 
-          For perfect infinite undo history across multiple captures, this state should 
-          eventually be localized inside the Move_log_entry.
-          
+    @note The 50-move counter is restored from the most recent remaining entry
+          on undo, and from the entry being replayed on redo.
+
     @ivar undo_stack: list[Move_log_entry] The active timeline of moves played.
     @ivar redo_stack: list[Move_log_entry] The timeline of reverted moves available to be redone.
+    @ivar position_history: list[str] Every position reached, ending with the current one.
+    @ivar position_counts: dict[str, int] Occurrence counts for position_history, so
+                          repetition checks are O(1) during ordinary play.
     @ivar moves_since_last_capture: int Counter tracking half-moves for the 50-move draw rule.
-    @ivar moves_since_last_capture_cache: int Single-step cache to restore the 50-move counter upon undo.
     """
     def __init__(self):
         self.undo_stack:list[Move_log_entry] = []       # Everytime a move is made, it is stored in this 
         self.redo_stack:list[Move_log_entry] = []       # After every undo the popped entry is pushed into here   
         self.position_history: list[str] = []           # Every position reached, for threefold repetition
+        self.position_counts: dict[str, int] = {}       # Incremental counts for the history above
         #
         self.moves_since_last_capture = 0           # Used for the 50-move rule (Draw condition)
     # 
+    def reset_position_history(self, position_key: str) -> None:
+        """Replace the repetition history with a single current position."""
+        self.position_history = [position_key]
+        self.position_counts = {position_key: 1}
+
+    def append_position(self, position_key: str) -> None:
+        """Append a position and increment its occurrence count."""
+        self.position_history.append(position_key)
+        self.position_counts[position_key] = (
+            self.position_counts.get(position_key, 0) + 1
+        )
+
+    def pop_position(self) -> str | None:
+        """Remove the current position and decrement its occurrence count."""
+        if len(self.position_history) <= 1:
+            return None
+        position_key = self.position_history.pop()
+        remaining = self.position_counts.get(position_key, 1) - 1
+        if remaining > 0:
+            self.position_counts[position_key] = remaining
+        else:
+            self.position_counts.pop(position_key, None)
+        return position_key
+    #
     def add_entry(self, 
         move:Move,
         revoked:list[str] | None = None):
