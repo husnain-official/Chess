@@ -1,8 +1,11 @@
 import pygame
 import sys
-from Engine.chess_engine import Engine, Move
+import queue
+import threading
+from Engine.chess_engine import Engine, Move, Game_status
 from Front_end.board import Board_visuals
 from Engine.chess_bot import Bot
+from resource_paths import resource_path
 
 """ ----------------------------------  INITILIZATION  ---------------------------------- """
 screen_eval_bar_width = (
@@ -18,7 +21,7 @@ screen = pygame.display.set_mode((screen_width, screen_height))
 pygame.display.set_caption("Tabiya")
 try:
     # Load the image for the window icon (usually 32x32 or 64x64 pixels is best)
-    icon = pygame.image.load('./Assets/Logo.png')
+    icon = pygame.image.load(resource_path("Assets", "Logo.png"))
     pygame.display.set_icon(icon)
 except FileNotFoundError:
     print("Warning: 'logo.png' not found. Cannot set window icon.")
@@ -41,16 +44,15 @@ def main():
         mx, my = pygame.mouse.get_pos()  # Get mouse input
         location = [mx, my]
 
-        # "BOT_TO_MOVE" |   System-state.
+        # "BOT_TO_MOVE"/"BOT_THINKING" |   Background search lifecycle.
         if app.manager.system_state == "BOT_TO_MOVE":
-            app.manager.system_state = "RUNNING"
-            app.manager.make_bot_move()
-            app.manager.engine.evaluate_game_status()
-            if app.manager.engine.game_status != app.manager.engine.game_status.ONGOING:
-                app.manager.system_state = "FINISHED"
+            app.manager.start_bot_search()
+        elif app.manager.system_state == "BOT_THINKING":
+            app.manager.poll_bot_search()
 
         for event in pygame.event.get():
             if event.type == pygame.QUIT:  # If the user clicks the window's 'X'
+                app.manager.cancel_bot_search()
                 running = False
 
             # "PAUSED"  |   System-state.
@@ -65,15 +67,18 @@ def main():
                 continue
 
             # "CHECKMATE"/"STALEMATE"   |   System-state.
-            if (
-                app.manager.system_state != "RUNNING"
-                and app.manager.system_state != "PROMOTION"
+            if app.manager.system_state not in (
+                "RUNNING",
+                "PROMOTION",
+                "FINISHED",
+                "BOT_THINKING",
             ):
                 continue
 
             """ ----------  mouse  ---------- """
             if (
                 event.type == pygame.MOUSEBUTTONDOWN
+                and app.manager.system_state in ("RUNNING", "PROMOTION")
             ):  # True when a button(mouse) is pressed
                 if event.button == 1:  # Left-click
                     app.manager.manage_left_click(location)
@@ -160,16 +165,35 @@ def main():
 
 class Game_manager:
     def __init__(
-        self, screen, square_size: int, dimension: int, mode: str | None = None
+        self,
+        screen,
+        square_size: int,
+        dimension: int,
+        mode: str | None = None,
+        bot_depth: int = 5,
+        bot_time_limit: float = 3.0,
     ):
         # Objects being used
         self.engine = Engine()
         self.game_UI = Board_visuals(screen, square_size, dimension)
-        self.bot = None  # Not created unless game mode is "BOT"
+        # Optional injected bot for tests/backwards compatibility. Normal
+        # background searches create a fresh Bot instead of reusing one.
+        self.bot = None
+        self.bot_depth = bot_depth
+        self.bot_time_limit = bot_time_limit
+
+        # Background bot search (results are only applied on the main thread)
+        self._bot_results: queue.Queue = queue.Queue()
+        self._bot_search_id = 0
+        self._bot_thread: threading.Thread | None = None
+        self._bot_instance: Bot | None = None
+        self._bot_stop_event: threading.Event | None = None
+        self.last_bot_error: Exception | None = None
+        self._state_before_pause = "RUNNING"
 
         # System-state  variables
         self.system_state = (
-            "RUNNING"  # "PROMOTION", "FINISHED", "PAUSED", "BOT_TO_PLAY"
+            "RUNNING"  # "PROMOTION", "FINISHED", "PAUSED", "BOT_TO_MOVE", "BOT_THINKING"
         )
         self.mode = mode  # "2_PLAYER", "BOT"
 
@@ -200,13 +224,18 @@ class Game_manager:
                 if m.promoted_to == piece_selected:
                     move = m
                     break
+            self._invalidate_bot_search()
             self.engine.confirm_move(move)
             self.eval_perc = self.engine.get_eval_percentages()
+            self.engine.evaluate_game_status()
             self.clean_inputs()
             self.clean_promotion()
-            self.system_state = "RUNNING"
-            if self.mode == "BOT":
-                self.system_state = "BOT_TO_MOVE"
+            if self.engine.game_status is not Game_status.ONGOING:
+                self.system_state = "FINISHED"
+            else:
+                self.system_state = "RUNNING"
+                if self.mode == "BOT":
+                    self.system_state = "BOT_TO_MOVE"
             return
         # Check-01  |   Is a enemy piece being selected.
         if len(self.clicks_history) == 0 and self.engine.is_enemy_piece(selected_sq):
@@ -260,63 +289,189 @@ class Game_manager:
                 )
                 return
             #   Alt     |   A valid move.
+            self._invalidate_bot_search()
             self.engine.confirm_move(self.matches[0])
             self.eval_perc = self.engine.get_eval_percentages()
             # print(f"DEBUG: White Score (A) = {self.eval_perc[0]}, Black Score (B) = {self.eval_perc[1]}")
             self.engine.evaluate_game_status()
-            if self.engine.game_status != self.engine.game_status.ONGOING:
+            if self.engine.game_status is not Game_status.ONGOING:
                 self.system_state = "FINISHED"
+            elif self.mode == "BOT":
+                self.system_state = "BOT_TO_MOVE"
             # print(self.clicks_history)
             # Finish-01 |   Clean the input history
             self.clean_inputs()
-            if self.mode == "BOT":
-                self.system_state = "BOT_TO_MOVE"
 
     def make_bot_move(self):
-        if not self.bot:
-            self.bot = Bot(depth=5)
-        move = self.bot.choose_move(self.engine.clone())
+        """Synchronous fallback (kept for tests/backwards compatibility)."""
+        # Never search from a position where the game has already ended.
+        if self.engine.game_status is not Game_status.ONGOING:
+            return
+        bot = self.bot if self.bot is not None else Bot(
+            depth=self.bot_depth, time_limit=self.bot_time_limit
+        )
+        move = bot.choose_move(self.engine.clone())
         if move:
             self.engine.confirm_move(move)
+            self.eval_perc = self.engine.get_eval_percentages()
+            self.engine.evaluate_game_status()
 
-        # if not self.bot:
-        #     self.bot = Bot(depth = 5)   # <- bump temporarily, this was 3
-        #
-        # if not hasattr(self, "_profiled_once"):
-        #     import cProfile, pstats
-        #     profiler = cProfile.Profile()
-        #     profiler.enable()
-        #     move = self.bot.choose_move(self.engine.clone())
-        #     profiler.disable()
-        #     pstats.Stats(profiler).sort_stats('cumulative').print_stats(15)
-        #     self._profiled_once = True
-        # else:
-        #     move = self.bot.choose_move(self.engine.clone())
+    def start_bot_search(self) -> bool:
+        """
+        @brief Starts the bot search on a daemon worker thread.
+        @details The worker receives a private clone of the live position, so it can
+                 never mutate the game engine. The chosen move is delivered through a
+                 thread-safe queue and applied by poll_bot_search() on the main thread.
+        @return True if a search was started.
+        """
+        if self.mode != "BOT":
+            self.system_state = "RUNNING"
+            return False
+        if self.engine.game_status is not Game_status.ONGOING:
+            self.system_state = "FINISHED"
+            return False
+
+        # Invalidate any earlier search and clear its queued result.
+        self._invalidate_bot_search()
+        self.last_bot_error = None
+        token = self._bot_search_id
+        position = self.engine.clone()
+        stop_event = threading.Event()
+        # A fresh instance keeps stop/deadline state local to this search. An
+        # injected bot is retained for test/backwards-compatibility purposes.
+        bot = self.bot if self.bot is not None else Bot(
+            depth=self.bot_depth,
+            time_limit=self.bot_time_limit,
+            stop_event=stop_event,
+        )
+        self._bot_stop_event = stop_event
+        self._bot_instance = bot
+
+        self._bot_thread = threading.Thread(
+            target=self._run_bot_search,
+            args=(bot, position, token),
+            name=f"tabiya-bot-{token}",
+            daemon=True,
+        )
+        self._bot_thread.start()
+        self.system_state = "BOT_THINKING"
+        return True
+
+    def _run_bot_search(self, bot, position, token: int) -> None:
+        """Worker entry point: never touches the live engine or UI state."""
+        try:
+            move = bot.choose_move(position)
+            self._bot_results.put((token, move, None))
+        except Exception as error:  # keep worker failures away from the game loop
+            self._bot_results.put((token, None, error))
+
+    def poll_bot_search(self) -> bool:
+        """
+        @brief Applies a completed background search on the main thread.
+        @return True if a bot move was applied to the live engine.
+        """
+        applied = False
+        while True:
+            try:
+                token, move, error = self._bot_results.get_nowait()
+            except queue.Empty:
+                break
+
+            # A stale result must never touch the live engine.
+            if token != self._bot_search_id:
+                continue
+
+            self._bot_thread = None
+            self._bot_instance = None
+            self._bot_stop_event = None
+            if error is not None:
+                self.last_bot_error = error
+                print(f"[BOT] search failed: {error!r}", file=sys.stderr)
+                # Stop cleanly rather than retrying forever; the player can undo.
+                if self.system_state == "BOT_THINKING":
+                    self.system_state = "FINISHED"
+                continue
+
+            # State changed after the search started (undo/pause/finish).
+            if self.system_state != "BOT_THINKING":
+                continue
+
+            if move is None:
+                self.engine.evaluate_game_status()
+                self.system_state = (
+                    "FINISHED"
+                    if self.engine.game_status is not Game_status.ONGOING
+                    else "RUNNING"
+                )
+                continue
+
+            self.engine.confirm_move(move)
+            self.eval_perc = self.engine.get_eval_percentages()
+            self.engine.evaluate_game_status()
+            self.system_state = (
+                "FINISHED"
+                if self.engine.game_status is not Game_status.ONGOING
+                else "RUNNING"
+            )
+            applied = True
+        return applied
+
+    def cancel_bot_search(self) -> None:
+        """Discards any pending/running result (undo, restart, shutdown)."""
+        self._invalidate_bot_search()
+
+    def _invalidate_bot_search(self) -> None:
+        # Signal the old worker before discarding its token so a running search
+        # stops at its next safe point instead of competing with a new one.
+        if self._bot_stop_event is not None:
+            self._bot_stop_event.set()
+        if self._bot_instance is not None:
+            stop = getattr(self._bot_instance, "stop", None)
+            if callable(stop):
+                stop()
+
+        self._bot_search_id += 1
+        self._bot_thread = None
+        self._bot_instance = None
+        self._bot_stop_event = None
+        while True:
+            try:
+                self._bot_results.get_nowait()
+            except queue.Empty:
+                break
 
     def manage_left_arrow(self):
-        if self.system_state not in ["RUNNING", "FINISHED"]:
+        if self.system_state not in ["RUNNING", "FINISHED", "BOT_THINKING"]:
             return
 
+        # Any in-flight search is now for a position we are leaving.
+        self.cancel_bot_search()
         self.clean_inputs()
 
         # Undo the last move
         self.engine.undo_move()
 
-        # If playing against the Bot, undo one more time so it's the human's turn again
-        if self.mode == "BOT" and len(self.engine.logs.undo_stack) > 0:
-            self.engine.undo_move()
+        # In Bot mode, keep undoing until it is the human's turn again. When the
+        # bot is still thinking the last move was the human's (one undo is
+        # enough); when the bot has already replied, take back both plies.
+        if self.mode == "BOT":
+            while (
+                not self.engine.white_to_move
+                and len(self.engine.logs.undo_stack) > 0
+            ):
+                self.engine.undo_move()
 
         self.eval_perc = self.engine.get_eval_percentages()
 
-        # If we undid from a FINISHED state, restore the system state to RUNNING
-        if self.system_state == "FINISHED":
-            self.system_state = "RUNNING"
+        # Undo always returns control to the player.
+        self.system_state = "RUNNING"
 
     def manage_right_arrow(self):
         # Apply the same safety checks to the Redo feature
-        if self.system_state not in ["RUNNING", "FINISHED"]:
+        if self.system_state not in ["RUNNING", "FINISHED", "BOT_THINKING"]:
             return
 
+        self.cancel_bot_search()
         self.clean_inputs()
         self.engine.redo_move()
 
@@ -328,15 +483,19 @@ class Game_manager:
 
         # Re-evaluate in case the redone move resulted in a checkmate
         self.engine.evaluate_game_status()
-        if self.engine.game_status != self.engine.game_status.ONGOING:
+        if self.engine.game_status is not Game_status.ONGOING:
             self.system_state = "FINISHED"
+        elif self.mode == "BOT" and not self.engine.white_to_move:
+            self.system_state = "BOT_TO_MOVE"
+        else:
+            self.system_state = "RUNNING"
 
     def manage_pause(self):
         # First Check if the system-state is already pause, if it is, return to "RUNNING"
-        print("SYSTEM IS PAUSED/UNPAUSED")
         if self.system_state == "PAUSED":
-            self.system_state = "RUNNING"
+            self.system_state = self._state_before_pause
             return
+        self._state_before_pause = self.system_state
         self.system_state = "PAUSED"
 
     #   ---- Helpers ----
@@ -463,7 +622,7 @@ class App:
         and mouse support, utilizing highlighted boundaries for selection.
         Includes an interactive background board that highlights on mouse hover,
         unless the cursor is currently over a menu option or outside the window.
-        Now dynamically loads a random background image from the './Assets' folder.
+        Now dynamically loads a random background image from the bundled Assets folder.
         """
         import os
         import random
@@ -479,7 +638,7 @@ class App:
 
         # --- NEW: Random Background Image Logic ---
         bg_image = None
-        assets_dir = "./Assets/BG"
+        assets_dir = resource_path("Assets", "BG")
         try:
             # Scan the directory and filter for standard image extensions
             valid_extensions = (".png", ".jpg", ".jpeg")

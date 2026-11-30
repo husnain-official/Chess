@@ -1,6 +1,7 @@
 import pygame
 import sys
 from Engine.chess_engine import Move
+from resource_paths import resource_path
 
 """
 Board_visuals:
@@ -41,7 +42,7 @@ class Board_visuals:
         }
         for piece in pieces:
             self.images[piece] = pygame.transform.scale(
-                pygame.image.load("./Front_end/Assets/" + piece + ".png"),
+                pygame.image.load(resource_path("Front_end", "Assets", piece + ".png")),
                 (self.sq_size, self.sq_size),
             )
             # Access images such as images["wR"]
@@ -343,9 +344,11 @@ class Board_visuals:
 
     """  ---- Translation-Role ----  """
 
-    def from_pixels_to_square(self, location: tuple[int, int]) -> tuple[int, int]:
+    def from_pixels_to_square(
+        self, location: tuple[int, int]
+    ) -> tuple[int, int] | None:
         if location[0] <= self.eval_bar_width:
-            return
+            return None
         adjusted_x = location[0] - self.eval_bar_width
         return (location[1] // self.sq_size, adjusted_x // self.sq_size)
 

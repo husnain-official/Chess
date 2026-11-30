@@ -1,6 +1,8 @@
 #   C++ 
 .vscode/
 build/
+dist/
+*.spec
 #   Python
 .venv/
 .idea/
@@ -8,6 +10,8 @@ __pycache__/
 #   Text-files
 *docx
 *txt
+!requirements-dev.txt
+!requirements-build.txt
 #   Images
 # Assets/
 #
