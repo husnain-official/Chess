@@ -37,6 +37,7 @@ def _install_pygame_stub() -> None:
 _install_pygame_stub()
 
 import Game_loop.main as game_loop_main  # noqa: E402  (import after the stub)
+from Front_end.board import Board_visuals  # noqa: E402  (import after the stub)
 from Game_loop.main import Game_manager  # noqa: E402  (import after the stub)
 
 
@@ -453,3 +454,19 @@ def test_cancelled_search_cannot_interfere_with_a_new_search(monkeypatch):
     # The cancelled worker's result was discarded; only the new search applied.
     assert len(manager.engine.logs.undo_stack) == 1
     assert manager.engine.white_to_move is False
+
+
+def test_manage_pause_does_not_emit_debug_output(capsys):
+    manager = _manager()
+
+    manager.manage_pause()
+
+    assert manager.system_state == "PAUSED"
+    assert capsys.readouterr().out == ""
+
+
+def test_eval_bar_click_does_not_map_to_a_square():
+    visuals = Board_visuals(MagicMock(), SQUARE, 8)
+
+    assert visuals.from_pixels_to_square((EVAL_BAR, 100)) is None
+    assert visuals.from_pixels_to_square((EVAL_BAR + 1, SQUARE + 1)) == (1, 0)

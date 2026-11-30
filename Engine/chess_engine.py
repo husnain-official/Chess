@@ -618,7 +618,7 @@ class Engine:
             if in_check:
                 self.game_status =  Game_status.BLACK_WINS if self.white_to_move else Game_status.WHITE_WINS
                 return self.game_status
-            # Here other states will come later on, like Stale-Mate, Draw by insufficient/50
+            # With legal moves ruled out and the king safe, the position is stalemate.
             self.game_status = Game_status.STALEMATE
             return self.game_status
         # Draw by insufficient material (dead position)

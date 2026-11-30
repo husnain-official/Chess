@@ -169,7 +169,7 @@ class Bot:
             # Stalemate
             return 0 
 
-        # Recursive_Case|   Get the hightest rated move, with depth - 1
+        # Recursive_Case |  Explore moves with depth - 1
         if self.engine.white_to_move:
             max_eval = - math.inf
             for move in valid_moves:
@@ -180,10 +180,8 @@ class Bot:
                     return max_eval
                 max_eval = max(max_eval, evaluation)
                 alpha = max (alpha,evaluation)
-                # print(f"[BOT]:  |   Move:({move.start_sq},{move.end_sq})    |   Score:  {evaluation}")
                 # Pruning condition: Beta Cutoff
                 if beta <= alpha:
-                    # print("---------[BOT]: |   Pruning Condition Met    |   Beta-Cutoff     |   Ending Tree.")
                     break
             return max_eval
         else:
@@ -196,11 +194,9 @@ class Bot:
                     return min_eval
                 min_eval = min(min_eval,evaluation)
                 beta = min(beta, evaluation)
-                # Pruning condition: Alpha Cutoff   
+                # Pruning condition: Alpha Cutoff
                 if beta <= alpha:
-                    # print("---------[BOT]: |   Pruning Condition Met    |   Alpha-Cutoff     |   Ending Tree.")
                     break
-                # print(f"[BOT]:  |   Move:({move.start_sq},{move.end_sq})    |   Score:  {evaluation}")
-            return min_eval 
+            return min_eval
        
         

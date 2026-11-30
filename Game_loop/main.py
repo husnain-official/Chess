@@ -492,7 +492,6 @@ class Game_manager:
 
     def manage_pause(self):
         # First Check if the system-state is already pause, if it is, return to "RUNNING"
-        print("SYSTEM IS PAUSED/UNPAUSED")
         if self.system_state == "PAUSED":
             self.system_state = self._state_before_pause
             return
